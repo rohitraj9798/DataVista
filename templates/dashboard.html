@@ -1,0 +1,287 @@
+{% from "components/macros.html" import kpi_card %}
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Overview — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="dashboard-page">
+  <div class="dashboard-shell" data-dashboard data-ready="{{ 'true' if dataset_available else 'false' }}"
+       data-endpoint="{{ url_for('web.overview') }}" data-dataset="{{ data_source.dataset_name if data_source else 'No dataset connected' }}"
+       data-dataset-id="{{ dataset_id }}" data-dataset-type="{{ dataset_type }}"
+       data-export-endpoint="{{ url_for('web.export_analytics_csv') }}"
+       data-forecast-endpoint="{{ url_for('web.machine_learning_forecast') }}">
+    <div class="sidebar-scrim" data-sidebar-close></div>
+    <aside class="app-sidebar" id="app-sidebar">
+      <a class="brand sidebar-brand" href="{{ url_for('web.home') }}">
+        <span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span>
+      </a>
+      <div class="workspace-switcher">
+        <span class="workspace-avatar"><i data-lucide="briefcase-business"></i></span>
+        <span class="workspace-copy"><strong>My workspace</strong><small>Commerce analytics</small></span>
+        <i class="workspace-chevron" data-lucide="chevrons-up-down"></i>
+      </div>
+      <div class="nav-label">WORKSPACE</div>
+      <nav class="side-nav" aria-label="Workspace navigation">
+        <a class="side-link active" href="{{ url_for('web.dashboard') }}" aria-current="page"><i data-lucide="layout-dashboard"></i><span>Overview</span></a>
+        <a class="side-link" href="{{ url_for('web.interactive_analytics', section='sales') }}"><i data-lucide="shopping-bag"></i><span>Orders</span></a>
+        <a class="side-link" href="{{ url_for('web.interactive_analytics', section='products') }}"><i data-lucide="package"></i><span>Products</span></a>
+        <a class="side-link" href="{{ url_for('web.interactive_analytics', section='customers') }}"><i data-lucide="users-round"></i><span>Customers</span></a>
+        <a class="side-link" href="{{ url_for('web.interactive_analytics', section='overview') }}"><i data-lucide="chart-no-axes-combined"></i><span>Analytics</span></a>
+        <a class="side-link" href="{{ url_for('web.intelligence_page') }}"><i data-lucide="sparkles"></i><span>AI Insights</span></a>
+        <a class="side-link" href="{{ url_for('web.machine_learning_page') }}"><i data-lucide="brain-circuit"></i><span>Forecasting</span></a>
+        <a class="side-link" href="{{ url_for('web.reports_page') }}"><i data-lucide="files"></i><span>Reports</span></a>
+      </nav>
+      <div class="nav-label nav-label-lower">PREFERENCES</div>
+      <nav class="side-nav" aria-label="Preferences">
+        <button class="side-link side-button" type="button" data-open-modal="settings-modal"><i data-lucide="settings-2"></i><span>Settings</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-help"><span class="help-icon"><i data-lucide="circle-help"></i></span><div><strong>Need a hand?</strong><small>Explore the project guide</small></div><i data-lucide="arrow-up-right"></i></div>
+        <div class="sidebar-user">
+          <span class="user-avatar">{{ name[:1]|upper }}</span>
+          <span class="user-copy"><strong>{{ name }}</strong><small>{{ role.replace('_', ' ')|title }}</small></span>
+          <form method="post" action="{{ url_for('web.logout') }}" class="logout-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="user-menu" type="submit" aria-label="Sign out"><i data-lucide="log-out"></i></button>
+          </form>
+        </div>
+      </div>
+    </aside>
+
+    <main class="dashboard-main">
+      <header class="dashboard-header">
+        <button class="icon-button mobile-menu-button" type="button" data-sidebar-toggle aria-label="Open navigation" aria-expanded="false"><i data-lucide="menu"></i></button>
+        <div class="breadcrumb"><span>Workspace</span><i data-lucide="chevron-right"></i><strong>Overview</strong></div>
+        <div class="header-actions">
+          <button class="icon-button header-search" type="button" aria-label="Search is coming soon" title="Search is coming soon" disabled><i data-lucide="search"></i></button>
+          <button class="icon-button theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+          <span class="header-divider"></span>
+          <button class="profile-button" type="button" data-open-modal="dataset-modal"><span class="user-avatar">{{ name[:1]|upper }}</span><span>{{ name }}</span><i data-lucide="chevron-down"></i></button>
+        </div>
+      </header>
+
+      <div class="dashboard-content executive-content">
+        <section class="page-heading">
+          <div>
+            <div class="page-kicker"><span class="status-dot {{ 'status-live' if dataset_available else 'status-idle' }}"></span>{{ 'DATASET CONNECTED' if dataset_available else 'WORKSPACE READY' }}</div>
+            <h1>Overview</h1>
+            <p class="page-subtitle">Business Performance and Intelligence</p>
+          </div>
+          <div class="page-actions executive-actions">
+            <select id="date-preset" class="date-preset" aria-label="Date range" {% if not dataset_available %}disabled{% endif %}>
+              <option value="custom">Custom range</option>
+              <option value="today">Today</option>
+              <option value="7">Last 7 Days</option>
+              <option value="30">Last 30 Days</option>
+              <option value="6m">Last 6 Months</option>
+            </select>
+            <label class="date-input-wrap"><i data-lucide="calendar-days"></i><input id="date-start" type="date" aria-label="Start date" value="{{ date_start }}" {% if not dataset_available %}disabled{% endif %}></label>
+            <label class="date-input-wrap"><i data-lucide="calendar-days"></i><input id="date-end" type="date" aria-label="End date" value="{{ date_end }}" {% if not dataset_available %}disabled{% endif %}></label>
+            <button class="button button-secondary button-apply" id="apply-dates" type="button" {% if not dataset_available %}disabled{% endif %}>Apply</button>
+            <button class="button button-secondary button-refresh" id="refresh-data" type="button" aria-label="Refresh dashboard" title="Refresh dashboard" {% if not dataset_available %}disabled{% endif %}><i data-lucide="refresh-cw"></i></button>
+            <a class="button button-primary export-report" id="export-report" href="{{ url_for('web.export_analytics_csv') }}" {% if not dataset_available %}aria-disabled="true"{% endif %}><i data-lucide="download"></i><span>Export Report</span></a>
+          </div>
+        </section>
+
+        <section class="source-banner {{ 'source-banner-real' if dataset_available else 'source-banner-placeholder' }}" aria-live="polite">
+          <span class="source-banner-icon"><i data-lucide="{{ 'database' if dataset_available else 'sparkles' }}"></i></span>
+          <div class="source-banner-copy">
+            {% if data_source and data_source.is_synthetic %}
+              <strong>Synthetic demo data is hidden</strong>
+              <span>Import a transaction CSV or connect the public Olist dataset to show records. No sample business results are displayed.</span>
+            {% elif dataset_available %}
+              <strong>Connected to {{ data_source.dataset_name }}</strong>
+              <span id="accounting-note">{% if data_source.dataset_type == 'csv' %}Metrics use this uploaded dataset only. Cancelled and returned orders are excluded from realized sales; costs and discounts are never inferred.{% else %}Metrics use imported Olist records only. Product costs and discounts are not included; freight is displayed separately.{% endif %}</span>
+            {% else %}
+              <strong>Your workspace is ready for a dataset</strong>
+              <span>Charts and KPIs are design placeholders until verified data is connected.</span>
+            {% endif %}
+          </div>
+          <button class="banner-action" type="button" data-open-modal="dataset-modal"><span>Dataset details</span><i data-lucide="arrow-up-right"></i></button>
+        </section>
+        <section class="accounting-strip" aria-label="Revenue accounting details">
+          <div><span>Gross Revenue</span><strong id="accounting-gross-sales">—</strong></div>
+          <div><span>Recorded Discounts</span><strong id="accounting-discounts">—</strong></div>
+          <div><span>Net Revenue</span><strong id="accounting-net-sales">—</strong></div>
+          <div><span>Cost of goods sold</span><strong id="accounting-cogs">—</strong></div>
+          <div><span>Shipping fees · separate</span><strong id="accounting-shipping">—</strong></div>
+        </section>
+        <p class="dashboard-alert" id="dashboard-alert" role="alert" hidden></p>
+
+        <section class="kpi-grid executive-kpi-grid" aria-label="Key performance indicators">
+          {{ kpi_card('wallet', 'Realized Revenue', 'metric-revenue', 'Net of recorded discounts when available; excludes canceled/returned orders') }}
+          {{ kpi_card('chart-no-axes-combined', 'Estimated Profit', 'metric-profit', 'Unavailable until cost data is complete') }}
+          {{ kpi_card('trending-down', 'Estimated Loss', 'metric-loss', 'Negative estimated-profit orders only') }}
+          {{ kpi_card('shopping-bag', 'Total Orders', 'metric-orders', 'Includes every order status') }}
+          {{ kpi_card('users-round', 'Total Customers', 'metric-customers', 'Unique customers with eligible sales') }}
+          {{ kpi_card('receipt', 'Average Order Value', 'metric-aov', 'Realized revenue per eligible order') }}
+          {{ kpi_card('percent', 'Estimated Profit Margin', 'metric-margin', 'Estimated profit ÷ net sales') }}
+          {{ kpi_card('rotate-ccw', 'Cancelled / Returned', 'metric-cancelled-returned', 'Excluded from realized sales and profit') }}
+        </section>
+
+        <section class="executive-main-grid" aria-label="Commerce analytics">
+          <article class="panel glass-panel panel-large executive-trend-panel">
+            <div class="panel-heading">
+              <div><div class="panel-title-row"><h2>Revenue &amp; Estimated Profit Trend</h2><span class="panel-live-dot"></span></div><p id="trend-subtitle">Recorded sales; estimated profit and loss appear only when cost and discount data is complete.</p></div>
+              <div class="granularity-control" role="group" aria-label="Chart interval">
+                <button type="button" data-granularity="daily">Daily</button>
+                <button type="button" data-granularity="weekly">Weekly</button>
+                <button type="button" data-granularity="monthly" class="active" aria-pressed="true">Monthly</button>
+              </div>
+            </div>
+            <div class="chart-area executive-trend-chart"><canvas id="chart-trend" aria-label="Revenue, estimated profit and loss trend"></canvas><div class="chart-placeholder" data-chart-placeholder><span class="placeholder-icon"><i data-lucide="chart-no-axes-combined"></i></span><strong>Waiting for connected data</strong><span>Verified records will appear here.</span><div class="chart-skeleton" data-loading-skeleton hidden aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div>
+            <div class="chart-legend"><span><i class="legend-dot revenue-dot"></i> Realized revenue</span><span id="legend-profit" hidden><i class="legend-dot profit-dot"></i> Estimated profit</span><span id="legend-loss" hidden><i class="legend-dot loss-dot"></i> Estimated loss</span></div>
+          </article>
+          <article class="panel glass-panel executive-health-panel">
+            <div class="panel-heading"><div><h2>Business Performance</h2><p>Period-over-period indicators</p></div></div>
+            <div class="performance-list">
+              <div><span>Revenue growth</span><strong id="performance-revenue-growth">—</strong></div>
+              <div><span>Estimated profit growth</span><strong id="performance-profit-growth">—</strong></div>
+              <div><span>Cancellation rate</span><strong id="performance-cancellation-rate">—</strong></div>
+              <div><span>Customer retention</span><strong id="performance-customer-retention">—</strong></div>
+            </div>
+            <p class="performance-note" id="performance-note">Retention compares customers across adjacent, equal-length periods.</p>
+          </article>
+        </section>
+
+        <section class="panel glass-panel forecasting-panel" aria-labelledby="dashboard-forecast-title">
+          <div class="panel-heading">
+            <div><div class="panel-title-row"><h2 id="dashboard-forecast-title">Sales forecast &amp; demand</h2></div><p>Uses the full selected dataset history; the Overview date filter does not change model training.</p></div>
+            <a class="table-source-label" href="{{ url_for('web.machine_learning_page') }}"><i data-lucide="arrow-up-right"></i>Forecasting workspace</a>
+          </div>
+          <div class="forecast-controls dashboard-forecast-controls">
+            <label for="dashboard-forecast-metric">Measure
+              <select id="dashboard-forecast-metric" {% if not dataset_available %}disabled{% endif %}>
+                <option value="revenue">Revenue</option>
+                <option value="orders">Order volume</option>
+                <option value="units">Product demand · units</option>
+              </select>
+            </label>
+            <label for="dashboard-forecast-granularity">Trend
+              <select id="dashboard-forecast-granularity" {% if not dataset_available %}disabled{% endif %}>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly" selected>Monthly</option>
+              </select>
+            </label>
+            <label for="dashboard-forecast-horizon">Horizon
+              <select id="dashboard-forecast-horizon" {% if not dataset_available %}disabled{% endif %}>
+                <option value="7">7 days</option>
+                <option value="30" selected>30 days</option>
+                <option value="90">90 days</option>
+              </select>
+            </label>
+          </div>
+          <p class="ml-note" id="dashboard-forecast-status" role="status">Forecast estimates are loading.</p>
+          <div class="ml-kpi-grid dashboard-forecast-kpis">
+            <article><span>Horizon total</span><strong id="dashboard-forecast-total">—</strong><small id="dashboard-forecast-total-label">Selected measure</small></article>
+            <article><span>Selected model</span><strong id="dashboard-forecast-model">—</strong><small>Chosen before final test</small></article>
+            <article><span>Test RMSE</span><strong id="dashboard-forecast-rmse">—</strong><small>Later unseen holdout</small></article>
+            <article><span>Uncertainty</span><strong id="dashboard-forecast-uncertainty">—</strong><small>Empirical band availability</small></article>
+          </div>
+          <div class="chart-area dashboard-forecast-chart">
+            <canvas id="chart-forecast" aria-label="Historical actuals, test predictions, and sales forecast"></canvas>
+            <div class="chart-placeholder" data-chart-placeholder>
+              <span class="placeholder-icon"><i data-lucide="chart-no-axes-combined"></i></span>
+              <strong>{{ 'Loading forecast data…' if dataset_available else 'Connect a verified dataset' }}</strong>
+              <span>Forecasts are withheld when history is insufficient.</span>
+            </div>
+          </div>
+          <p class="ml-note">Uncertainty bands are empirical error ranges, not guaranteed confidence intervals. Forecasts are estimates, not actual sales.</p>
+        </section>
+
+        <section class="breakdown-grid" aria-label="Revenue breakdown">
+          <article class="panel glass-panel">
+            <div class="panel-heading"><div><h2>Realized Revenue by Category</h2><p>Net of recorded discounts when available</p></div></div>
+            <div class="chart-area chart-area-compact"><canvas id="chart-category" aria-label="Realized revenue by category"></canvas><div class="chart-placeholder" data-chart-placeholder><span class="placeholder-icon"><i data-lucide="chart-pie"></i></span><strong>Category data will appear here</strong><span>Nothing is simulated.</span></div></div>
+          </article>
+          <article class="panel glass-panel">
+            <div class="panel-heading"><div><h2>Recorded Revenue by Payment</h2><p id="payment-basis">Recorded payment method</p></div></div>
+            <div class="chart-area chart-area-compact"><canvas id="chart-payment" aria-label="Revenue by payment method"></canvas><div class="chart-placeholder" data-chart-placeholder><span class="placeholder-icon"><i data-lucide="credit-card"></i></span><strong>Payment data unavailable</strong><span>Connect payment-method records.</span></div></div>
+          </article>
+          <article class="panel glass-panel">
+            <div class="panel-heading"><div><h2>Realized Revenue by Region</h2><p>Net of recorded discounts when available</p></div></div>
+            <div class="chart-area chart-area-compact"><canvas id="chart-region" aria-label="Realized revenue by region"></canvas><div class="chart-placeholder" data-chart-placeholder><span class="placeholder-icon"><i data-lucide="map"></i></span><strong>Region data unavailable</strong><span>Upload regional fields to compare areas.</span></div></div>
+          </article>
+        </section>
+
+        <section class="executive-bottom-grid">
+          <article class="panel glass-panel executive-products-panel">
+            <div class="panel-heading"><div><h2>Top Products</h2><p>Units, sales, and estimated profitability where costs exist</p></div><span class="table-source-label"><i data-lucide="database"></i>Database-backed</span></div>
+            <div class="table-scroll">
+              <table class="orders-table executive-table">
+                <thead><tr><th>PRODUCT</th><th>UNITS</th><th class="align-right">REALIZED REVENUE</th><th class="align-right">EST. PROFIT</th><th class="align-right">EST. MARGIN</th></tr></thead>
+                <tbody id="top-products"><tr class="empty-row"><td colspan="5"><strong>{{ 'Loading products…' if dataset_available else 'Connect a verified dataset' }}</strong></td></tr></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="panel glass-panel executive-location-panel">
+            <div class="panel-heading"><div><h2>Sales by Location</h2><p>City and state totals; unavailable fields remain blank</p></div></div>
+            <div class="location-columns">
+              <div><h3>Top cities</h3><div id="city-sales" class="location-list"></div></div>
+              <div><h3>Top states</h3><div id="state-sales" class="location-list"></div></div>
+            </div>
+            <p class="best-region" id="best-region">Best-performing region: —</p>
+          </article>
+        </section>
+
+        <section class="panel glass-panel orders-panel">
+          <div class="panel-heading"><div><h2>Recent Orders</h2><p>Latest records; canceled and returned orders are excluded from revenue totals</p></div><span class="table-source-label"><i data-lucide="database"></i>{{ 'Connected dataset' if dataset_available else 'Waiting for data' }}</span></div>
+          <div class="table-scroll">
+            <table class="orders-table">
+              <thead><tr><th>ORDER</th><th>DATE</th><th>STATUS</th><th class="align-right">RECORDED SALES</th></tr></thead>
+              <tbody id="recent-orders"><tr class="empty-row"><td colspan="4"><strong>{{ 'Loading order records…' if dataset_available else 'Order records will appear here' }}</strong></td></tr></tbody>
+            </table>
+          </div>
+        </section>
+        <footer class="dashboard-footer"><span>DataVista <span aria-hidden="true">·</span> Business Performance and Intelligence</span><span>All displayed metrics come from the selected dataset.</span></footer>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="dataset-modal" id="dataset-modal" aria-labelledby="modal-title">
+    <div class="modal-heading"><span class="feature-icon violet"><i data-lucide="database"></i></span><button class="icon-button" type="button" data-close-modal aria-label="Close"><i data-lucide="x"></i></button></div>
+    <span class="form-step">DATA PROVENANCE</span>
+    <h2 id="modal-title">{{ data_source.dataset_name if data_source else 'No dataset connected' }}</h2>
+    {% if data_source and data_source.is_synthetic %}
+      <p>This database contains synthetic development records. They are intentionally excluded from dashboard metrics.</p>
+      <div class="modal-note"><i data-lucide="info"></i><span>Import a transaction CSV here or use the Olist importer with a separate database to connect public records.</span></div>
+    {% elif dataset_available %}
+      <p>Imported records power the dashboard. Values shown are derived from this dataset.{% if data_source.dataset_type == 'csv' %} CSV uploads are analyzed independently; profit is labeled estimated and is hidden when unit costs are incomplete. CSV dashboard values are formatted in INR without conversion.{% else %} Product costs and discounts are not provided by Olist; freight is shown separately.{% endif %}</p>
+      <div class="modal-note"><i data-lucide="calendar-days"></i><span>Available order dates: {{ date_start }}{% if date_end %} — {{ date_end }}{% endif %}</span></div>
+    {% else %}
+      <p>Connect a verified dataset before metrics and charts are populated. The current view uses design-only placeholders.</p>
+      <div class="modal-note"><i data-lucide="file-up"></i><span><a href="{{ url_for('web.data_import') }}">Upload a transaction CSV</a> or see the project README for Olist import instructions.</span></div>
+    {% endif %}
+    <button class="button button-primary modal-close-button" type="button" data-close-modal>Done</button>
+  </dialog>
+
+  <dialog class="dataset-modal" id="settings-modal" aria-labelledby="settings-title">
+    <div class="modal-heading"><span class="feature-icon violet"><i data-lucide="settings-2"></i></span><button class="icon-button" type="button" data-close-modal aria-label="Close"><i data-lucide="x"></i></button></div>
+    <span class="form-step">WORKSPACE SETTINGS</span>
+    <h2 id="settings-title">DataVista preferences</h2>
+    <p>Manage the current data source and dashboard appearance.</p>
+    <div class="settings-actions">
+      <button class="button button-secondary" type="button" data-open-modal="dataset-modal"><i data-lucide="database"></i>Dataset details</button>
+      <button class="button button-secondary" type="button" data-theme-toggle><i data-lucide="sun"></i>Switch appearance</button>
+      <a class="button button-secondary" href="{{ url_for('web.data_import') }}"><i data-lucide="file-up"></i>Import CSV</a>
+    </div>
+    <button class="button button-primary modal-close-button" type="button" data-close-modal>Done</button>
+  </dialog>
+
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/dashboard.js') }}" defer></script>
+</body>
+</html>

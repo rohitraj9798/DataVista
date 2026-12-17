@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Import data — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="data-tools-page">
+  <header class="tools-header">
+    <a class="brand" href="{{ url_for('web.dashboard') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+    <nav aria-label="Main navigation">
+      <a href="{{ url_for('web.dashboard') }}">Overview</a>
+      <a href="{{ url_for('web.analytics_page') }}">Analytics</a>
+      <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+      <form method="post" action="{{ url_for('web.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="button button-secondary" type="submit">Sign out</button>
+      </form>
+    </nav>
+  </header>
+
+  <main class="tools-content">
+    <section class="tools-heading">
+      <span class="form-step">DATA WORKSPACE</span>
+      <h1>Import sales data</h1>
+      <p>Preview, profile, and validate a transaction file before it is added to your workspace.</p>
+    </section>
+
+    <section class="panel glass-panel import-card">
+      <div class="panel-heading">
+        <div><h2>Upload and preview</h2><p>CSV or Excel (.xlsx) · up to 10 MB and 100,000 rows · no raw file is retained</p></div>
+        <span class="feature-icon violet"><i data-lucide="file-up"></i></span>
+      </div>
+      <div class="import-contract">
+        <strong>Required fields</strong>
+        <span><code>order_id</code>, <code>order_date</code>, <code>quantity</code>, <code>unit_price</code>, and either <code>product_id</code> or <code>product_name</code>.</span>
+        <span>Optional fields: <code>customer_id</code>, <code>category</code>, <code>region</code>, <code>status</code>, <code>payment_type</code>, and <code>unit_cost</code>. Common aliases such as <code>date</code>, <code>qty</code>, and <code>price</code> are recognized.</span>
+      </div>
+      <form id="csv-upload-form" class="upload-form">
+        <label for="csv-file">Transaction file</label>
+        <input id="csv-file" name="file" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+        <div class="upload-actions">
+          <button class="button button-primary" id="preview-csv" type="submit"><i data-lucide="scan-search"></i> Preview and validate</button>
+          <button class="button button-secondary" id="import-csv" type="button" hidden>Import validated rows</button>
+        </div>
+      </form>
+      <p class="tool-alert" id="upload-alert" role="status" aria-live="polite" hidden></p>
+
+      <section id="csv-preview" class="preview-section" hidden>
+        <div class="preview-heading">
+          <div><h3 id="preview-title">Data preview</h3><p id="preview-summary"></p></div>
+          <span class="quality-badge" id="quality-badge"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="orders-table">
+            <thead id="preview-head"></thead>
+            <tbody id="preview-body"></tbody>
+          </table>
+        </div>
+        <div class="profile-grid" id="column-profiles"></div>
+        <div class="quality-details" id="quality-details"></div>
+        <a class="button button-secondary" id="analysis-link" href="{{ url_for('web.analytics_page') }}" hidden>Open analytics</a>
+      </section>
+    </section>
+
+    <section class="panel glass-panel imports-history">
+      <div class="panel-heading"><div><h2>Import history</h2><p>Successful and rejected attempts are recorded here.</p></div><i data-lucide="history"></i></div>
+      <div class="table-scroll">
+        <table class="orders-table">
+          <thead><tr><th>DATASET</th><th>TYPE</th><th>STATUS</th><th class="align-right">ROWS</th><th class="align-right">QUALITY</th><th>IMPORTED</th></tr></thead>
+          <tbody id="import-history">
+            {% for item in imports %}
+              <tr>
+                <td><span class="order-reference">{{ item.dataset_name }}</span>{% if item.error_message %}<small class="history-error">{{ item.error_message }}</small>{% endif %}</td>
+                <td>{{ item.dataset_type|upper }}</td>
+                <td><span class="status-pill {{ 'delivered' if item.status == 'completed' else 'canceled' }}">{{ item.status }}</span></td>
+                <td class="align-right">{{ item.records_imported }}</td>
+                <td class="align-right">{{ item.quality_score if item.quality_score is not none else '—' }}{% if item.quality_score is not none %}%{% endif %}</td>
+                <td>{{ item.imported_at.strftime('%Y-%m-%d %H:%M') }}</td>
+              </tr>
+            {% else %}
+              <tr class="empty-row"><td colspan="6"><strong>No imports recorded</strong><span>Your import history will appear here.</span></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/data-import.js') }}" defer></script>
+</body>
+</html>

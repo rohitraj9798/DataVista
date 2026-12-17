@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Analytics — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="data-tools-page">
+  <header class="tools-header">
+    <a class="brand" href="{{ url_for('web.dashboard') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+    <nav aria-label="Main navigation">
+      <a href="{{ url_for('web.dashboard') }}">Overview</a>
+      <a href="{{ url_for('web.data_import') }}">Import data</a>
+      <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+      <form method="post" action="{{ url_for('web.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="button button-secondary" type="submit">Sign out</button>
+      </form>
+    </nav>
+  </header>
+
+  <main class="tools-content">
+    <section class="tools-heading tools-heading-row">
+      <div>
+        <span class="form-step">EXPLORATORY DATA ANALYSIS</span>
+        <h1>Commerce analytics</h1>
+        <p>Sales, customer, product, and regional summaries from a selected imported CSV.</p>
+      </div>
+      {% if datasets %}
+        <form class="dataset-select" method="get">
+          <label for="dataset-id">Dataset</label>
+          <select id="dataset-id" name="dataset_id" onchange="this.form.submit()">
+            {% for dataset in datasets %}
+              <option value="{{ dataset.id }}" {% if selected_dataset and dataset.id == selected_dataset.id %}selected{% endif %}>{{ dataset.dataset_name }}</option>
+            {% endfor %}
+          </select>
+        </form>
+      {% endif %}
+    </section>
+
+    {% if analysis %}
+      <section class="source-banner source-banner-real">
+        <span class="source-banner-icon"><i data-lucide="database"></i></span>
+        <div class="source-banner-copy">
+          <strong>{{ analysis.dataset.name }}</strong>
+          <span>{{ analysis.dataset.rows }} cleaned rows · imported {{ analysis.dataset.imported_at[:10] }} · quality score {{ analysis.dataset.quality_score }}%</span>
+        </div>
+        <a class="banner-action" href="{{ url_for('web.data_import') }}">Import another <i data-lucide="arrow-up-right"></i></a>
+      </section>
+
+      <section class="tool-kpi-grid" aria-label="Sales summary">
+        <article class="panel glass-panel tool-kpi"><span>Revenue</span><strong>R$ {{ "%.2f"|format(analysis.sales.revenue) }}</strong><small>Excludes canceled orders</small></article>
+        <article class="panel glass-panel tool-kpi"><span>Orders</span><strong>{{ analysis.sales.orders }}</strong><small>Distinct transaction IDs</small></article>
+        <article class="panel glass-panel tool-kpi"><span>Average order value</span><strong>{% if analysis.sales.average_order_value is not none %}R$ {{ "%.2f"|format(analysis.sales.average_order_value) }}{% else %}Unavailable{% endif %}</strong><small>Revenue per non-canceled order</small></article>
+        <article class="panel glass-panel tool-kpi"><span>Repeat customer rate</span><strong>{% if analysis.customers.repeat_customer_rate is not none %}{{ analysis.customers.repeat_customer_rate }}%{% else %}Unavailable{% endif %}</strong><small>Requires customer_id in the CSV</small></article>
+      </section>
+
+      <section class="tool-analysis-grid">
+        <article class="panel glass-panel">
+          <div class="panel-heading"><div><h2>Monthly revenue</h2><p>Feature-engineered by order month</p></div><i data-lucide="chart-no-axes-column-increasing"></i></div>
+          <div class="table-scroll"><table class="orders-table"><thead><tr><th>MONTH</th><th class="align-right">REVENUE</th></tr></thead><tbody>
+            {% for item in analysis.sales.monthly_revenue %}<tr><td>{{ item.month }}</td><td class="align-right">R$ {{ "%.2f"|format(item.revenue) }}</td></tr>{% else %}<tr><td colspan="2">No sales data</td></tr>{% endfor %}
+          </tbody></table></div>
+          <h3 class="subsection-title">Yearly revenue</h3>
+          <div class="table-scroll"><table class="orders-table"><thead><tr><th>YEAR</th><th class="align-right">REVENUE</th></tr></thead><tbody>
+            {% for item in analysis.sales.yearly_revenue %}<tr><td>{{ item.year }}</td><td class="align-right">R$ {{ "%.2f"|format(item.revenue) }}</td></tr>{% endfor %}
+          </tbody></table></div>
+        </article>
+        <article class="panel glass-panel">
+          <div class="panel-heading"><div><h2>Top products</h2><p>Ranked by recorded revenue</p></div><i data-lucide="package"></i></div>
+          <div class="table-scroll"><table class="orders-table"><thead><tr><th>PRODUCT</th><th class="align-right">UNITS</th><th class="align-right">REVENUE</th></tr></thead><tbody>
+            {% for item in analysis.products.top_products %}<tr><td>{{ item.product_name }}</td><td class="align-right">{{ item.units }}</td><td class="align-right">R$ {{ "%.2f"|format(item.revenue) }}</td></tr>{% else %}<tr><td colspan="3">No product data</td></tr>{% endfor %}
+          </tbody></table></div>
+          <h3 class="subsection-title">Revenue by category</h3>
+          <div class="table-scroll"><table class="orders-table"><tbody>
+            {% for item in analysis.products.category_revenue %}<tr><td>{{ item.category }}</td><td class="align-right">R$ {{ "%.2f"|format(item.revenue) }}</td></tr>{% endfor %}
+          </tbody></table></div>
+        </article>
+        <article class="panel glass-panel">
+          <div class="panel-heading"><div><h2>Customer analysis</h2><p>Repeat purchase and customer value</p></div><i data-lucide="users-round"></i></div>
+          <div class="analysis-stat-line"><span>Identified customers</span><strong>{{ analysis.customers.identified_customers }}</strong></div>
+          <div class="analysis-stat-line"><span>Repeat customers</span><strong>{{ analysis.customers.repeat_customers }}</strong></div>
+          <div class="table-scroll"><table class="orders-table"><thead><tr><th>TOP CUSTOMER</th><th class="align-right">ORDERS</th><th class="align-right">REVENUE</th></tr></thead><tbody>
+            {% for item in analysis.customers.top_customers %}<tr><td>{{ item.customer_id }}</td><td class="align-right">{{ item.orders }}</td><td class="align-right">R$ {{ "%.2f"|format(item.revenue) }}</td></tr>{% else %}<tr><td colspan="3">Add customer_id for customer analysis</td></tr>{% endfor %}
+          </tbody></table></div>
+        </article>
+        <article class="panel glass-panel">
+          <div class="panel-heading"><div><h2>Regional revenue</h2><p>Sales grouped by region</p></div><i data-lucide="map-pinned"></i></div>
+          <div class="table-scroll"><table class="orders-table"><thead><tr><th>REGION</th><th class="align-right">REVENUE</th></tr></thead><tbody>
+            {% for item in analysis.regions %}<tr><td>{{ item.region }}</td><td class="align-right">R$ {{ "%.2f"|format(item.revenue) }}</td></tr>{% else %}<tr><td colspan="2">Add region to analyze regional sales</td></tr>{% endfor %}
+          </tbody></table></div>
+        </article>
+      </section>
+
+      <section class="panel glass-panel eda-panel">
+        <div class="panel-heading"><div><h2>Exploratory profile</h2><p>Distribution, coverage, and detected quality issues</p></div><i data-lucide="scan-search"></i></div>
+        <div class="profile-grid">
+          <div><span>Date range</span><strong>{{ analysis.exploratory.date_start }} — {{ analysis.exploratory.date_end }}</strong></div>
+          <div><span>Average unit price</span><strong>R$ {{ "%.2f"|format(analysis.exploratory.average_unit_price) }}</strong></div>
+          <div><span>Median unit price</span><strong>R$ {{ "%.2f"|format(analysis.exploratory.median_unit_price) }}</strong></div>
+          <div><span>Units sold</span><strong>{{ analysis.sales.units_sold }}</strong></div>
+          {% for status, count in analysis.exploratory.status_counts.items() %}<div><span>Status · {{ status }}</span><strong>{{ count }} orders</strong></div>{% endfor %}
+        </div>
+        <h3 class="subsection-title">Outliers detected (IQR method; retained in analysis)</h3>
+        <div class="quality-details">
+          {% for field, count in analysis.exploratory.quality_report.outliers_detected.items() %}<span>{{ field }}: {{ count }}</span>{% endfor %}
+          <span>Invalid rows removed: {{ analysis.exploratory.quality_report.invalid_rows_removed }}</span>
+          <span>Duplicate rows removed: {{ analysis.exploratory.quality_report.duplicate_rows_removed }}</span>
+        </div>
+      </section>
+    {% else %}
+      <section class="panel glass-panel analytics-empty">
+        <span class="placeholder-icon"><i data-lucide="chart-no-axes-combined"></i></span>
+        <h2>No uploaded CSV dataset yet</h2>
+        <p>Import a transaction CSV to generate exploratory, sales, customer, product, and regional analysis.</p>
+        <a class="button button-primary" href="{{ url_for('web.data_import') }}"><i data-lucide="file-up"></i> Import a CSV</a>
+      </section>
+    {% endif %}
+  </main>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+</body>
+</html>

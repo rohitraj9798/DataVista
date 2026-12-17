@@ -1,0 +1,295 @@
+"""Application factory and Flask configuration for DataVista."""
+
+import os
+import secrets
+from datetime import timedelta
+
+from dotenv import load_dotenv
+from flask import Flask, g, jsonify, render_template, request
+from flask_wtf.csrf import CSRFError
+from sqlalchemy import event, text
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from .extensions import csrf, db
+
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+_PROXY_HOP_SETTINGS = (
+    "PROXY_FIX_X_FOR",
+    "PROXY_FIX_X_PROTO",
+    "PROXY_FIX_X_HOST",
+    "PROXY_FIX_X_PORT",
+)
+
+
+def _environment_bool(name, default):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized not in _TRUE_VALUES | {"0", "false", "no", "off"}:
+        raise RuntimeError(f"{name} must be set to a boolean value.")
+    return normalized in _TRUE_VALUES
+
+
+def _proxy_hop_count(name):
+    value = os.environ.get(name, "0")
+    try:
+        count = int(value)
+    except ValueError as error:
+        raise RuntimeError(f"{name} must be an integer between 0 and 10.") from error
+    if not 0 <= count <= 10:
+        raise RuntimeError(f"{name} must be an integer between 0 and 10.")
+    return count
+
+
+def _environment_int(name, default, minimum, maximum):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise RuntimeError(
+            f"{name} must be an integer between {minimum} and {maximum}."
+        ) from error
+    if not minimum <= parsed <= maximum:
+        raise RuntimeError(
+            f"{name} must be an integer between {minimum} and {maximum}."
+        )
+    return parsed
+
+
+def _is_strong_production_secret(value):
+    if not isinstance(value, str) or len(value) < 64:
+        return False
+    if len(set(value)) < 24 or any(character.isspace() for character in value):
+        return False
+    return value.strip().lower() not in {
+        "change-me",
+        "changeme",
+        "development-secret",
+        "your-secret-key",
+    }
+
+
+def create_app(test_config=None):
+    load_dotenv()
+    environment = os.environ.get("DATAVISTA_ENV", "development").strip().lower()
+    if environment not in {"development", "production", "test"}:
+        raise RuntimeError(
+            "DATAVISTA_ENV must be one of: development, production, or test."
+        )
+    is_production = environment == "production"
+    secret_key = os.environ.get("SECRET_KEY")
+    if is_production and not _is_strong_production_secret(secret_key):
+        raise RuntimeError(
+            "Production requires a strong SECRET_KEY of at least 64 non-whitespace "
+            "characters with sufficient character variety."
+        )
+
+    proxy_hops = {name: _proxy_hop_count(name) for name in _PROXY_HOP_SETTINGS}
+    app = Flask(
+        __name__,
+        instance_relative_config=True,
+        template_folder="../templates",
+        static_folder="../static",
+    )
+    app.config.from_mapping(
+        DATAVISTA_ENV=environment,
+        SECRET_KEY=secret_key or secrets.token_urlsafe(32),
+        SQLALCHEMY_DATABASE_URI=os.environ.get(
+            "DATABASE_URL", "sqlite:///datavista.db"
+        ),
+        LLM_API_KEY=os.environ.get("LLM_API_KEY", ""),
+        LLM_API_BASE_URL=os.environ.get(
+            "LLM_API_BASE_URL", "https://api.openai.com/v1/chat/completions"
+        ),
+        LLM_MODEL=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
+        LLM_TIMEOUT_SECONDS=_environment_int("LLM_TIMEOUT_SECONDS", 8, 1, 120),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SEED_DEMO_DATA=_environment_bool("SEED_DEMO_DATA", default=False),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=(
+            True
+            if is_production
+            else _environment_bool("SESSION_COOKIE_SECURE", default=False)
+        ),
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        WTF_CSRF_TIME_LIMIT=3600,
+        MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+        AUTO_INIT_DB=False,
+        DEBUG=_environment_bool("FLASK_DEBUG", default=False) and not is_production,
+        **proxy_hops,
+        AUTH_LOGIN_ACCOUNT_IP_LIMIT=_environment_int(
+            "AUTH_LOGIN_ACCOUNT_IP_LIMIT", 5, 1, 100_000
+        ),
+        AUTH_LOGIN_IP_LIMIT=_environment_int("AUTH_LOGIN_IP_LIMIT", 30, 1, 100_000),
+        AUTH_LOGIN_WINDOW_SECONDS=_environment_int(
+            "AUTH_LOGIN_WINDOW_SECONDS", 900, 1, 604_800
+        ),
+        AUTH_REGISTRATION_LIMIT=_environment_int(
+            "AUTH_REGISTRATION_LIMIT", 5, 1, 100_000
+        ),
+        AUTH_REGISTRATION_WINDOW_SECONDS=_environment_int(
+            "AUTH_REGISTRATION_WINDOW_SECONDS", 3600, 1, 604_800
+        ),
+        AUTH_INVITATION_CREATE_LIMIT=_environment_int(
+            "AUTH_INVITATION_CREATE_LIMIT", 10, 1, 100_000
+        ),
+        AUTH_INVITATION_IP_LIMIT=_environment_int(
+            "AUTH_INVITATION_IP_LIMIT", 30, 1, 100_000
+        ),
+        AUTH_INVITATION_ACCEPT_LIMIT=_environment_int(
+            "AUTH_INVITATION_ACCEPT_LIMIT", 20, 1, 100_000
+        ),
+        AUTH_INVITATION_WINDOW_SECONDS=_environment_int(
+            "AUTH_INVITATION_WINDOW_SECONDS", 3600, 1, 604_800
+        ),
+    )
+    if test_config:
+        app.config.update(test_config)
+    if is_production:
+        app.config.update(
+            SECRET_KEY=secret_key,
+            DATAVISTA_ENV="production",
+            SEED_DEMO_DATA=False,
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE="Lax",
+            SESSION_COOKIE_SECURE=True,
+            AUTO_INIT_DB=False,
+            DEBUG=False,
+        )
+
+    if any(app.config[name] for name in _PROXY_HOP_SETTINGS):
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=app.config["PROXY_FIX_X_FOR"],
+            x_proto=app.config["PROXY_FIX_X_PROTO"],
+            x_host=app.config["PROXY_FIX_X_HOST"],
+            x_port=app.config["PROXY_FIX_X_PORT"],
+        )
+
+    os.makedirs(app.instance_path, exist_ok=True)
+    db.init_app(app)
+    csrf.init_app(app)
+
+    from . import models  # noqa: F401
+    from .tenancy import TenantIsolationError
+    from .database import initialize_database
+    from docs.routes import web
+
+    app.register_blueprint(web)
+
+    @app.errorhandler(CSRFError)
+    def handle_csrf_error(error):
+        message = "The form security token is invalid or expired. Please try again."
+        if request.path.startswith("/api/"):
+            return jsonify(error=message), 400
+        return render_template("error.html", code=400, message=message), 400
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(error):
+        status = error.code or 500
+        if request.path.startswith("/api/"):
+            return jsonify(error=error.description), status
+        return (
+            render_template(
+                "error.html",
+                code=status,
+                message=error.description,
+            ),
+            status,
+        )
+
+    @app.errorhandler(TenantIsolationError)
+    def handle_tenant_isolation_error(error):
+        db.session.rollback()
+        if request.path.startswith("/api/"):
+            return jsonify(error="Cross-company access is not permitted."), 403
+        return (
+            render_template(
+                "error.html",
+                code=403,
+                message="Cross-company access is not permitted.",
+            ),
+            403,
+        )
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(error):
+        trace_id = secrets.token_hex(16)
+        app.logger.exception(
+            "Unhandled DataVista error (trace_id=%s, route=%s)",
+            trace_id,
+            request.path,
+        )
+        if app.testing:
+            raise error
+        user = getattr(g, "current_user", None)
+        if user is not None:
+            from .models import ErrorEvent
+
+            try:
+                db.session.rollback()
+                db.session.add(
+                    ErrorEvent(
+                        company_id=user.company_id,
+                        actor_user_id=user.id,
+                        trace_id=trace_id,
+                        route=(request.endpoint or request.path)[:200],
+                        error_type=type(error).__name__[:160],
+                    )
+                )
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                app.logger.exception(
+                    "Could not persist error event (trace_id=%s)", trace_id
+                )
+        else:
+            db.session.rollback()
+        if request.path.startswith("/api/"):
+            return jsonify(error="Unexpected server error.", trace_id=trace_id), 500
+        return (
+            render_template(
+                "error.html",
+                code=500,
+                message=f"An unexpected error occurred. Reference: {trace_id}",
+            ),
+            500,
+        )
+
+    @app.after_request
+    def set_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), geolocation=(), microphone=()",
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "
+            "form-action 'self'; object-src 'none'; img-src 'self' data:; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "script-src 'self' https://unpkg.com https://cdn.jsdelivr.net "
+            "https://cdnjs.cloudflare.com; connect-src 'self'",
+        )
+        return response
+
+    with app.app_context():
+        if db.engine.dialect.name == "sqlite":
+            event.listen(
+                db.engine,
+                "connect",
+                lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"),
+            )
+        if app.config["AUTO_INIT_DB"]:
+            initialize_database(seed_demo=app.config["SEED_DEMO_DATA"])
+
+    return app

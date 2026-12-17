@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>ML &amp; Simulation — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="data-tools-page">
+  <div class="interactive-analytics ml-workspace" data-ml-root
+       data-dataset-id="{{ selected_dataset.id if selected_dataset else '' }}"
+       data-forecast-url="{{ url_for('web.machine_learning_forecast') }}"
+       data-segments-url="{{ url_for('web.machine_learning_segments') }}"
+       data-churn-url="{{ url_for('web.machine_learning_churn') }}"
+       data-simulate-url="{{ url_for('web.machine_learning_simulate') }}">
+    <header class="tools-header analytics-header">
+      <a class="brand" href="{{ url_for('web.dashboard') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+      <nav aria-label="Main navigation">
+        <a href="{{ url_for('web.dashboard') }}">Overview</a>
+        <a href="{{ url_for('web.interactive_analytics', section='overview') }}">Analytics</a>
+        <a href="{{ url_for('web.intelligence_page') }}">AI Intelligence</a>
+        <a href="{{ url_for('web.reports_page') }}">Reports</a>
+        <a href="{{ url_for('web.data_import') }}">Import data</a>
+        <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+        <form method="post" action="{{ url_for('web.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-secondary" type="submit">Sign out</button>
+        </form>
+      </nav>
+    </header>
+
+    <main class="tools-content analytics-content">
+      <section class="tools-heading tools-heading-row">
+        <div>
+          <span class="form-step">DATAVISTA MACHINE LEARNING</span>
+          <h1>Forecast. Segment. Simulate.</h1>
+          <p>Model results use the selected database records and show evaluation limits.</p>
+        </div>
+        {% if datasets %}
+          <label class="dataset-select" for="ml-dataset">
+            <span>Dataset</span>
+            <select id="ml-dataset">
+              {% for dataset in datasets %}
+                <option value="{{ dataset.id }}" {% if selected_dataset and dataset.id == selected_dataset.id %}selected{% endif %}>{{ dataset.dataset_name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        {% endif %}
+      </section>
+
+      {% if selected_dataset %}
+        <section class="ml-section panel glass-panel" aria-labelledby="forecast-title">
+          <div class="panel-heading">
+            <div><span class="form-step">01 · SALES FORECAST</span><h2 id="forecast-title">Sales forecast &amp; demand intelligence</h2><p>Baseline models use a separate selection window and later recursive test window.</p></div>
+            <span class="ml-status" id="forecast-status">Loading</span>
+          </div>
+          <div class="forecast-controls">
+            <label for="forecast-metric">Measure
+              <select id="forecast-metric">
+                <option value="revenue">Revenue</option>
+                <option value="orders">Order volume</option>
+                <option value="units">Product demand · units</option>
+              </select>
+            </label>
+            <label for="forecast-granularity">Trend
+              <select id="forecast-granularity">
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+            <label for="forecast-horizon">Horizon
+              <select id="forecast-horizon">
+                <option value="7">7 days</option>
+                <option value="30">30 days</option>
+                <option value="90" selected>90 days</option>
+              </select>
+            </label>
+          </div>
+          <p class="ml-note" id="forecast-method"></p>
+          <div class="ml-kpi-grid" id="forecast-horizons">
+            <article><span>Forecast total</span><strong id="forecast-total">—</strong><small id="forecast-total-label">Selected measure</small></article>
+            <article><span>Selected model</span><strong id="forecast-best">—</strong><small>Chosen before final test</small></article>
+            <article><span>History</span><strong id="forecast-history">—</strong><small>Calendar days observed</small></article>
+            <article><span>Test RMSE</span><strong id="forecast-rmse">—</strong><small>Later unseen holdout</small></article>
+          </div>
+          <p class="ml-note" id="forecast-warning"></p>
+          <div class="ml-chart-wrap"><canvas id="forecast-chart" aria-label="Actual versus forecast chart"></canvas><p class="ml-empty" id="forecast-empty" hidden></p></div>
+          <div class="table-scroll">
+            <table class="orders-table">
+              <thead><tr><th>MODEL</th><th class="align-right">SELECTION RMSE</th><th class="align-right">TEST MAE</th><th class="align-right">TEST RMSE</th><th class="align-right">TEST MAPE</th><th class="align-right">MAPE PERIODS / TEST</th></tr></thead>
+              <tbody id="forecast-model-rows"><tr><td colspan="6">Loading model evaluation…</td></tr></tbody>
+            </table>
+          </div>
+          <p class="ml-note" id="forecast-validation-note"></p>
+          <div class="panel-heading forecast-products-heading"><div><h3>Product demand</h3><p>Top products are included only when quantity history meets the screening requirements.</p></div></div>
+          <div class="table-scroll">
+            <table class="orders-table">
+              <thead><tr><th>PRODUCT</th><th class="align-right">ACTIVE DAYS</th><th>MODEL</th><th class="align-right">FORECAST UNITS</th><th class="align-right">UNCERTAINTY</th></tr></thead>
+              <tbody id="forecast-product-rows"><tr><td colspan="5">Loading product demand…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="ml-section panel glass-panel" aria-labelledby="segments-title">
+          <div class="panel-heading">
+            <div><span class="form-step">02 · CUSTOMER SEGMENTATION</span><h2 id="segments-title">RFM + K-Means</h2><p>Recency, order frequency, and recorded revenue at the dataset snapshot.</p></div>
+            <span class="ml-status" id="segments-status">Loading</span>
+          </div>
+          <p class="ml-note" id="segments-method"></p>
+          <div class="segment-count-grid" id="segment-counts"></div>
+          <div class="table-scroll">
+            <table class="orders-table">
+              <thead><tr><th>CUSTOMER</th><th>SEGMENT</th><th class="align-right">RECENCY DAYS</th><th class="align-right">ORDERS</th><th class="align-right">MONETARY</th><th class="align-right">CLUSTER</th></tr></thead>
+              <tbody id="segment-rows"><tr><td colspan="6">Loading customer segments…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="ml-section panel glass-panel" aria-labelledby="churn-title">
+          <div class="panel-heading">
+            <div><span class="form-step">03 · CUSTOMER CHURN</span><h2 id="churn-title">90-day inactivity risk</h2><p>Risk is an estimate of a purchase-inactivity proxy, not confirmed churn.</p></div>
+            <span class="ml-status" id="churn-status">Loading</span>
+          </div>
+          <p class="ml-note" id="churn-definition"></p>
+          <div class="churn-metric-grid" id="churn-evaluation"></div>
+          <div class="ml-note" id="churn-eligibility"></div>
+          <div class="risk-count-grid" id="churn-risk-counts"></div>
+          <ul class="ml-note" id="churn-recommendations"></ul>
+          <div class="table-scroll">
+            <table class="orders-table">
+              <thead><tr><th>CUSTOMER</th><th>RISK BAND</th><th class="align-right">RISK</th><th class="align-right">RECENCY DAYS</th><th class="align-right">ORDERS / 90D</th><th>ESTIMATE DRIVERS</th></tr></thead>
+              <tbody id="churn-rows"><tr><td colspan="6">Loading inactivity-risk scores…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="ml-section panel glass-panel scenario-panel" aria-labelledby="scenario-title">
+          <div class="panel-heading">
+            <div><span class="form-step">04 · WHAT-IF SIMULATOR</span><h2 id="scenario-title">Explore a hypothetical 30-day scenario</h2><p>Scenario assumptions never modify or mix with actual records.</p></div>
+            <span class="scenario-badge">HYPOTHETICAL</span>
+          </div>
+          <div class="scenario-grid">
+            <form id="scenario-form" class="scenario-controls">
+              <label for="scenario-growth">Sales growth <output id="growth-value">0%</output></label>
+              <input id="scenario-growth" type="range" min="-50" max="100" step="1" value="0">
+              <label for="scenario-discount">Discount <output id="discount-value">0%</output></label>
+              <input id="scenario-discount" type="range" min="0" max="50" step="1" value="0">
+              <label for="scenario-marketing">Marketing budget <small>in the dataset's currency (not inferred for CSV)</small></label>
+              <input id="scenario-marketing" type="number" min="0" max="1000000000" step="0.01" value="0">
+              <button class="button button-primary" type="submit" id="scenario-submit">Calculate scenario</button>
+              <p class="ml-note" id="scenario-message" role="status" aria-live="polite"></p>
+            </form>
+            <div class="scenario-output" aria-live="polite">
+              <p class="scenario-output-label">Actual baseline · trailing 30 dataset days</p>
+              <div class="scenario-values" id="scenario-actual"><span>Loading actual baseline…</span></div>
+              <hr>
+              <p class="scenario-output-label">Hypothetical scenario · next 30 days</p>
+              <div class="scenario-values scenario-estimates" id="scenario-estimates"><span>Set inputs and calculate a scenario.</span></div>
+              <p class="ml-note" id="scenario-assumptions"></p>
+            </div>
+          </div>
+        </section>
+      {% else %}
+        <section class="panel glass-panel analytics-empty">
+          <span class="placeholder-icon"><i data-lucide="database"></i></span>
+          <h2>No real dataset connected</h2>
+          <p>Import a CSV or the public Olist dataset before training or forecasting. Synthetic demo data is excluded.</p>
+          <a class="button button-primary" href="{{ url_for('web.data_import') }}"><i data-lucide="file-up"></i> Import a CSV</a>
+        </section>
+      {% endif %}
+    </main>
+  </div>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+  {% if selected_dataset %}<script src="{{ url_for('static', filename='js/machine-learning.js') }}" defer></script>{% endif %}
+</body>
+</html>

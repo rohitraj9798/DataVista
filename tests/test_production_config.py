@@ -1,0 +1,224 @@
+import secrets
+import sys
+from unittest.mock import Mock
+
+import pytest
+from flask import jsonify, request, session
+
+import datavista
+from datavista import create_app
+from datavista import database
+from scripts import init_db
+
+
+_ENVIRONMENT_SETTINGS = (
+    "DATAVISTA_ENV",
+    "SECRET_KEY",
+    "DATABASE_URL",
+    "FLASK_DEBUG",
+    "SEED_DEMO_DATA",
+    "SESSION_COOKIE_SECURE",
+    "PROXY_FIX_X_FOR",
+    "PROXY_FIX_X_PROTO",
+    "PROXY_FIX_X_HOST",
+    "PROXY_FIX_X_PORT",
+    "AUTH_LOGIN_ACCOUNT_IP_LIMIT",
+    "AUTH_LOGIN_IP_LIMIT",
+    "AUTH_LOGIN_WINDOW_SECONDS",
+    "AUTH_REGISTRATION_LIMIT",
+    "AUTH_REGISTRATION_WINDOW_SECONDS",
+    "AUTH_INVITATION_CREATE_LIMIT",
+    "AUTH_INVITATION_IP_LIMIT",
+    "AUTH_INVITATION_ACCEPT_LIMIT",
+    "AUTH_INVITATION_WINDOW_SECONDS",
+)
+
+
+def _isolate_environment(monkeypatch, environment):
+    monkeypatch.setattr(datavista, "load_dotenv", lambda: None)
+    for name in _ENVIRONMENT_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATAVISTA_ENV", environment)
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+
+
+def _valid_secret():
+    return secrets.token_urlsafe(48)
+
+
+def test_production_requires_environment_secret(monkeypatch):
+    _isolate_environment(monkeypatch, "production")
+    monkeypatch.setenv("SECRET_KEY", "")
+
+    with pytest.raises(RuntimeError, match="Production requires a strong SECRET_KEY"):
+        create_app()
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "short",
+        "x" * 64,
+        "0123456789abcdef" * 4,
+        "change-me",
+    ],
+)
+def test_production_rejects_weak_secret(monkeypatch, secret):
+    _isolate_environment(monkeypatch, "production")
+    monkeypatch.setenv("SECRET_KEY", secret)
+
+    with pytest.raises(RuntimeError, match="Production requires a strong SECRET_KEY"):
+        create_app()
+
+
+def test_valid_production_secret_and_secure_defaults(monkeypatch):
+    _isolate_environment(monkeypatch, "production")
+    secret_key = _valid_secret()
+    monkeypatch.setenv("SECRET_KEY", secret_key)
+
+    app = create_app()
+
+    assert app.config["SECRET_KEY"] == secret_key
+    assert app.config["DEBUG"] is False
+    assert app.config["SEED_DEMO_DATA"] is False
+    assert app.config["SESSION_COOKIE_SECURE"] is True
+    assert app.config["SESSION_COOKIE_HTTPONLY"] is True
+    assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
+    assert app.config["AUTO_INIT_DB"] is False
+
+
+def test_production_forces_safe_settings_even_if_overridden(monkeypatch):
+    _isolate_environment(monkeypatch, "production")
+    secret_key = _valid_secret()
+    monkeypatch.setenv("SECRET_KEY", secret_key)
+    monkeypatch.setenv("FLASK_DEBUG", "true")
+    monkeypatch.setenv("SEED_DEMO_DATA", "true")
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    initialize = Mock()
+    monkeypatch.setattr(database, "initialize_database", initialize)
+
+    app = create_app(
+        {
+            "DEBUG": True,
+            "SEED_DEMO_DATA": True,
+            "SESSION_COOKIE_SECURE": False,
+            "AUTO_INIT_DB": True,
+        }
+    )
+
+    assert app.config["DEBUG"] is False
+    assert app.config["SEED_DEMO_DATA"] is False
+    assert app.config["SESSION_COOKIE_SECURE"] is True
+    assert app.config["AUTO_INIT_DB"] is False
+    initialize.assert_not_called()
+
+
+def test_production_cookie_flags_and_trusted_https_proxy(monkeypatch):
+    _isolate_environment(monkeypatch, "production")
+    monkeypatch.setenv("SECRET_KEY", _valid_secret())
+    monkeypatch.setenv("PROXY_FIX_X_PROTO", "1")
+    monkeypatch.setenv("PROXY_FIX_X_HOST", "1")
+    app = create_app()
+
+    @app.get("/_test/session")
+    def create_test_session():
+        session["configured"] = True
+        return jsonify(secure=request.is_secure, host=request.host)
+
+    response = app.test_client().get(
+        "/_test/session",
+        headers={
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "datavista.example",
+        },
+    )
+
+    cookie = response.headers["Set-Cookie"]
+    assert response.get_json() == {"secure": True, "host": "datavista.example"}
+    assert "Secure" in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Lax" in cookie
+
+
+def test_development_configuration_remains_usable(monkeypatch):
+    _isolate_environment(monkeypatch, "development")
+    monkeypatch.setenv("SECRET_KEY", "")
+    monkeypatch.setenv("FLASK_DEBUG", "true")
+    app = create_app()
+
+    assert app.config["DATAVISTA_ENV"] == "development"
+    assert app.config["SECRET_KEY"]
+    assert app.config["DEBUG"] is True
+    assert app.config["SEED_DEMO_DATA"] is False
+    assert app.config["SESSION_COOKIE_HTTPONLY"] is True
+    assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
+    assert app.config["SESSION_COOKIE_SECURE"] is False
+    assert app.config["AUTO_INIT_DB"] is False
+
+
+def test_web_worker_does_not_initialize_database_automatically(monkeypatch):
+    _isolate_environment(monkeypatch, "development")
+    initialize = Mock()
+    monkeypatch.setattr(database, "initialize_database", initialize)
+
+    app = create_app()
+
+    assert app.config["AUTO_INIT_DB"] is False
+    initialize.assert_not_called()
+
+
+def test_explicit_database_initialization_remains_available(monkeypatch):
+    _isolate_environment(monkeypatch, "development")
+    initialize = Mock()
+    monkeypatch.setattr(database, "initialize_database", initialize)
+
+    app = create_app({"AUTO_INIT_DB": True, "SEED_DEMO_DATA": True})
+
+    assert app.config["AUTO_INIT_DB"] is True
+    initialize.assert_called_once_with(seed_demo=True)
+
+
+def test_production_init_command_does_not_seed_demo_data(monkeypatch):
+    _isolate_environment(monkeypatch, "production")
+    monkeypatch.setenv("SECRET_KEY", _valid_secret())
+    initialize = Mock()
+    monkeypatch.setattr(init_db, "initialize_database", initialize)
+    monkeypatch.setattr(sys, "argv", ["scripts.init_db"])
+
+    init_db.main()
+
+    initialize.assert_called_once_with(seed_demo=False)
+
+
+def test_production_init_command_rejects_demo_seeding(monkeypatch):
+    _isolate_environment(monkeypatch, "production")
+    monkeypatch.setenv("SECRET_KEY", _valid_secret())
+    initialize = Mock()
+    monkeypatch.setattr(init_db, "initialize_database", initialize)
+    monkeypatch.setattr(sys, "argv", ["scripts.init_db", "--seed-demo"])
+
+    with pytest.raises(SystemExit):
+        init_db.main()
+
+    initialize.assert_not_called()
+
+
+def test_authentication_rate_limits_are_configurable_from_environment(monkeypatch):
+    _isolate_environment(monkeypatch, "test")
+    monkeypatch.setenv("AUTH_LOGIN_ACCOUNT_IP_LIMIT", "7")
+    monkeypatch.setenv("AUTH_LOGIN_IP_LIMIT", "25")
+    monkeypatch.setenv("AUTH_LOGIN_WINDOW_SECONDS", "600")
+
+    app = create_app({"AUTO_INIT_DB": False})
+
+    assert app.config["AUTH_LOGIN_ACCOUNT_IP_LIMIT"] == 7
+    assert app.config["AUTH_LOGIN_IP_LIMIT"] == 25
+    assert app.config["AUTH_LOGIN_WINDOW_SECONDS"] == 600
+
+
+def test_invalid_authentication_rate_limit_configuration_fails_safely(monkeypatch):
+    _isolate_environment(monkeypatch, "test")
+    monkeypatch.setenv("AUTH_REGISTRATION_LIMIT", "0")
+
+    with pytest.raises(RuntimeError, match="AUTH_REGISTRATION_LIMIT"):
+        create_app()

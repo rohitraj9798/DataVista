@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Operations · DataVista</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <style>
+    .operations-page { max-width: 1080px; margin: 0 auto; padding: 48px 24px; }
+    .operations-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 28px; }
+    .operations-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+    .operations-card, .operations-errors { border: 1px solid rgba(148, 163, 184, .18); border-radius: 16px; padding: 20px; background: rgba(30, 41, 59, .62); }
+    .operations-card strong { display: block; font-size: 1.4rem; margin-top: 8px; }
+    .operations-errors { margin-top: 20px; overflow-x: auto; }
+    .operations-errors table { width: 100%; border-collapse: collapse; text-align: left; }
+    .operations-errors th, .operations-errors td { padding: 12px; border-bottom: 1px solid rgba(148, 163, 184, .14); }
+    .operations-message { min-height: 1.5em; margin: 14px 0; color: #a5b4fc; }
+    @media (max-width: 600px) { .operations-page { padding: 28px 16px; } .operations-heading { align-items: flex-start; flex-direction: column; } }
+  </style>
+</head>
+<body>
+  <main class="operations-page" data-status-url="{{ url_for('web.operations_status') }}" data-audit-url="{{ url_for('web.audit_events') }}">
+    <header class="operations-heading">
+      <div>
+        <p class="eyebrow">DATAVISTA · ADMIN</p>
+        <h1>Workspace operations</h1>
+        <p>Database health, captured errors, and audit activity for your company.</p>
+      </div>
+      <button class="button button-primary" id="refresh-operations" type="button">Refresh status</button>
+    </header>
+    <p class="operations-message" id="operations-message" role="status"></p>
+    <section class="operations-grid" aria-label="System status">
+      <article class="operations-card"><span>Application</span><strong id="application-status">Loading</strong></article>
+      <article class="operations-card"><span>Database</span><strong id="database-status">Loading</strong></article>
+      <article class="operations-card"><span>Captured errors</span><strong id="error-count">—</strong></article>
+      <article class="operations-card"><span>Audit events</span><strong id="audit-count">—</strong></article>
+    </section>
+    <section class="operations-errors">
+      <h2>Recent errors</h2>
+      <table>
+        <thead><tr><th>Time</th><th>Route</th><th>Type</th><th>Reference</th></tr></thead>
+        <tbody id="error-rows"><tr><td colspan="4">Loading...</td></tr></tbody>
+      </table>
+    </section>
+    <section class="operations-errors">
+      <h2>Recent audit activity</h2>
+      <table>
+        <thead><tr><th>Time</th><th>Action</th><th>Resource</th><th>Reference</th></tr></thead>
+        <tbody id="audit-rows"><tr><td colspan="4">Loading...</td></tr></tbody>
+      </table>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='js/operations.js') }}" defer></script>
+</body>
+</html>

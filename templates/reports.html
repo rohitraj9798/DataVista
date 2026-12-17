@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <meta name="theme-color" content="#0b1020">
+  <title>Reports — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="data-tools-page">
+  <div class="interactive-analytics reports-workspace" data-reports-root
+       data-dataset-id="{{ selected_dataset.id if selected_dataset else '' }}"
+       data-data-url="{{ url_for('web.reports_data') }}"
+       data-csv-url="{{ url_for('web.export_report_csv') }}"
+       data-pdf-url="{{ url_for('web.export_report_pdf') }}"
+       data-excel-url="{{ url_for('web.export_report_excel') }}">
+    <header class="tools-header analytics-header">
+      <a class="brand" href="{{ url_for('web.dashboard') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+      <nav aria-label="Main navigation">
+        <a href="{{ url_for('web.dashboard') }}">Overview</a>
+        <a href="{{ url_for('web.interactive_analytics', section='overview') }}">Analytics</a>
+        <a href="{{ url_for('web.intelligence_page') }}">AI Intelligence</a>
+        <a href="{{ url_for('web.machine_learning_page') }}">ML &amp; Simulation</a>
+        <a href="{{ url_for('web.reports_page') }}" aria-current="page">Reports</a>
+        <a href="{{ url_for('web.data_import') }}">Import data</a>
+        <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+        <form method="post" action="{{ url_for('web.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-secondary" type="submit">Sign out</button>
+        </form>
+      </nav>
+    </header>
+
+    <main class="tools-content analytics-content">
+      <section class="tools-heading tools-heading-row">
+        <div>
+          <span class="form-step">REPORTING &amp; BUSINESS INTELLIGENCE</span>
+          <h1>Reports, grounded in your data.</h1>
+          <p>Generate period, customer, product, and geographic reports from the selected database records.</p>
+        </div>
+        {% if datasets %}
+          <label class="dataset-select" for="reports-dataset">
+            <span>Dataset</span>
+            <select id="reports-dataset">
+              {% for dataset in datasets %}
+                <option value="{{ dataset.id }}" {% if selected_dataset and dataset.id == selected_dataset.id %}selected{% endif %}>{{ dataset.dataset_name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        {% endif %}
+      </section>
+
+      {% if selected_dataset %}
+        <section class="panel glass-panel reports-filter-panel" aria-label="Report options">
+          <div class="reports-filters">
+            <label for="report-type">Report type
+              <select id="report-type">
+                {% for report_type, label in report_types.items() %}
+                  <option value="{{ report_type }}" {% if selected_report == report_type %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label for="report-start">Date from<input id="report-start" type="date"></label>
+            <label for="report-end">Date to<input id="report-end" type="date"></label>
+            <label for="report-year">Year<input id="report-year" type="number" min="1900" max="2100" placeholder="Latest"></label>
+            <label for="report-month">Month<input id="report-month" type="number" min="1" max="12" placeholder="Latest"></label>
+            <button class="button button-primary" id="generate-report" type="button">Generate report</button>
+            <a class="button button-secondary" id="download-report-csv" href="#" aria-disabled="true"><i data-lucide="file-spreadsheet"></i> CSV</a>
+            <a class="button button-secondary" id="download-report-excel" href="#" aria-disabled="true"><i data-lucide="file-spreadsheet"></i> Excel</a>
+            <a class="button button-secondary" id="download-report-pdf" href="#" aria-disabled="true"><i data-lucide="file-text"></i> PDF</a>
+          </div>
+          <p class="reports-help">Leave dates blank for report defaults: full dataset for summary/customer/product/geography, latest available month, or latest seven dataset days for weekly.</p>
+        </section>
+        <p class="dashboard-alert reports-alert" id="reports-alert" role="alert" hidden></p>
+
+        <section class="panel glass-panel reports-summary" aria-live="polite">
+          <div class="panel-heading">
+            <div><span class="form-step" id="report-period">LOADING REPORT</span><h2 id="report-title">Business Summary</h2></div>
+            <span class="ml-status" id="report-status">Loading</span>
+          </div>
+          <p class="reports-summary-text" id="report-summary">Calculating from selected database records…</p>
+        </section>
+
+        <section class="reports-kpi-grid" aria-label="Report metrics">
+          <article class="panel glass-panel"><span>Gross Revenue</span><strong id="report-revenue">—</strong><small>Non-canceled item sales</small></article>
+          <article class="panel glass-panel"><span>Recorded Discounts</span><strong id="report-discounts">—</strong><small>Unavailable unless complete</small></article>
+          <article class="panel glass-panel"><span>Net Revenue</span><strong id="report-net-revenue">—</strong><small>Gross revenue less discounts</small></article>
+          <article class="panel glass-panel"><span>Estimated Profit</span><strong id="report-profit">—</strong><small id="report-profit-note">Requires complete costs and discounts</small></article>
+          <article class="panel glass-panel"><span>Orders</span><strong id="report-orders">—</strong><small>Distinct, non-canceled orders</small></article>
+          <article class="panel glass-panel"><span>Customers</span><strong id="report-customers">—</strong><small>Identified customer keys</small></article>
+          <article class="panel glass-panel"><span>Average order</span><strong id="report-aov">—</strong><small>Gross revenue per order</small></article>
+          <article class="panel glass-panel"><span>Cancellation rate</span><strong id="report-cancellations">—</strong><small>Cancelled / all distinct orders</small></article>
+        </section>
+
+        <section class="panel glass-panel reports-map-panel" id="report-map-panel" hidden>
+          <div class="panel-heading"><div><h2>Regional sales map</h2><p>Bubble size represents observed non-canceled revenue.</p></div><i data-lucide="map-pinned"></i></div>
+          <div class="reports-map-wrap">
+            <svg id="reports-map" viewBox="0 0 500 520" role="img" aria-label="Schematic map of regional sales">
+              <path class="reports-map-outline" d="M194 34 L243 48 L270 75 L305 88 L330 119 L377 128 L397 163 L382 199 L400 230 L378 259 L382 292 L356 316 L344 358 L321 390 L304 426 L277 466 L249 478 L224 452 L196 446 L174 416 L148 399 L139 365 L111 343 L105 308 L78 281 L88 246 L76 219 L96 187 L91 155 L117 133 L130 104 L160 85 L173 57 Z"></path>
+              <g id="reports-map-points"></g>
+            </svg>
+            <p class="ml-note" id="reports-map-note"></p>
+          </div>
+        </section>
+
+        <section class="panel glass-panel reports-table-panel">
+          <div class="panel-heading">
+            <div><h2 id="report-table-title">Report details</h2><p id="report-row-count">Waiting for report data</p></div>
+            <span class="table-source-label"><i data-lucide="database"></i> Selected database records</span>
+          </div>
+          <div class="table-scroll">
+            <table class="orders-table">
+              <thead id="report-table-head"></thead>
+              <tbody id="report-table-body"><tr><td>Loading report details…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      {% else %}
+        <section class="panel glass-panel analytics-empty">
+          <span class="placeholder-icon"><i data-lucide="database"></i></span>
+          <h2>No real dataset connected</h2>
+          <p>Import a CSV or the public Olist dataset before generating business reports. Synthetic demo data is excluded.</p>
+          <a class="button button-primary" href="{{ url_for('web.data_import') }}"><i data-lucide="file-up"></i> Import a CSV</a>
+        </section>
+      {% endif %}
+    </main>
+  </div>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+  {% if selected_dataset %}<script src="{{ url_for('static', filename='js/reports.js') }}" defer></script>{% endif %}
+</body>
+</html>

@@ -1,0 +1,269 @@
+# DataVista database schema
+
+## Database configuration
+
+`datavista.create_app()` configures Flask-SQLAlchemy from `DATABASE_URL`. The supported application database is SQLite, defaulting to `instance/datavista.db`. The PyMySQL driver and SQLAlchemy can parse a MySQL URL such as:
+
+```text
+mysql+pymysql://USER:PASSWORD@HOST/DATABASE
+```
+
+This URL is not currently a supported application configuration: the versioned tenant migration explicitly rejects non-SQLite dialects, and built-in backup/restore is SQLite-only. Do not use MySQL for initialization or deployment until both paths have been implemented and tested. Supply SQLite paths through the process environment or an untracked `.env` file. SQLite foreign-key enforcement is enabled when the application connects. See [production deployment](./production_deployment.md) for workload and operational limitations.
+
+## Entities and relationships
+
+- **Companies** (`companies`): one isolated workspace per registered business.
+- **Users** (`users`): account identity, password hash, company ID, active status, and one of `admin`, `business_owner`, `data_analyst`, or `viewer`; email is unique.
+- **Company invites** (`company_invites`): one-time token hash, invited email/role, issuer, expiration, and acceptance time.
+- **Subscriptions** (`subscriptions`): one provider-neutral plan/status and optional payment-provider references per company.
+- **Customers** (`customers`): company-scoped Olist customer and unique-customer IDs, and location fields.
+- **Orders** (`orders`): company-scoped and belongs to a customer; includes Olist status and lifecycle timestamps.
+- **Order items** (`order_items`): company-scoped, belongs to an order, and may refer to a product and seller; preserves item number, quantity, price, and freight value.
+- **Products** (`products`): company-scoped Olist product ID, category, price, and optional estimated cost.
+- **Payments** (`payments`): company-scoped, belongs to an order; supports multiple payment sequence rows.
+- **Reviews** (`reviews`): company-scoped, belongs to an order and stores score, comment, and timestamps.
+- **Sellers** (`sellers`): company-scoped Olist seller ID and location.
+- **Dataset imports** (`dataset_imports`): company-scoped provenance, source type/status, upload filename, data-quality score/report, and imported record count.
+- **Imported sales** (`imported_sales`): company-scoped cleaned CSV/Excel transaction lines, each scoped to one dataset import; stores source row, order/customer/product keys, date, category, region, city/state, payment type, quantity, unit prices/costs, optional line discount and shipping fee, derived gross sales/profit, and month/year features.
+- **Audit logs** (`audit_logs`): tenant-scoped summaries of important user/system actions.
+- **Scheduled reports** (`scheduled_reports`): tenant-scoped snapshots generated for daily, weekly, and monthly periods.
+- **Error events** (`error_events`): tenant-scoped route, error class, timestamp, and random trace ID; exception contents are not stored.
+
+Primary keys are integer surrogate keys. Olist IDs are retained as unique external IDs rather than used as database primary keys; the Olist importer prefixes them internally with the target company ID to allow the same public source in multiple workspaces and removes that prefix from report-facing IDs. Foreign keys connect tenant-owned records to their company and business parents. Each uploaded transaction line references its `dataset_imports` record, which keeps separate uploads isolated. ORM reads receive tenant criteria; writes and business relationships are checked against the active company.
+
+```mermaid
+erDiagram
+    COMPANIES ||--o{ USERS : contains
+    COMPANIES ||--o{ CUSTOMERS : owns
+    COMPANIES ||--o{ ORDERS : owns
+    COMPANIES ||--o{ ORDER_ITEMS : owns
+    COMPANIES ||--o{ PRODUCTS : owns
+    COMPANIES ||--o{ SELLERS : owns
+    COMPANIES ||--o{ PAYMENTS : owns
+    COMPANIES ||--o{ REVIEWS : owns
+    COMPANIES ||--o{ DATASET_IMPORTS : owns
+    COMPANIES ||--o{ IMPORTED_SALES : owns
+    COMPANIES ||--o{ COMPANY_INVITES : owns
+    COMPANIES ||--o| SUBSCRIPTIONS : billed_by
+    COMPANIES ||--o{ AUDIT_LOGS : records
+    COMPANIES ||--o{ SCHEDULED_REPORTS : snapshots
+    COMPANIES ||--o{ ERROR_EVENTS : monitors
+    CUSTOMERS ||--o{ ORDERS : places
+    ORDERS ||--o{ ORDER_ITEMS : contains
+    PRODUCTS o|--o{ ORDER_ITEMS : identifies
+    SELLERS o|--o{ ORDER_ITEMS : fulfills
+    ORDERS ||--o{ PAYMENTS : paid_by
+    ORDERS ||--o{ REVIEWS : receives
+    DATASET_IMPORTS ||--o{ IMPORTED_SALES : contains
+    DATASET_IMPORTS ||--o{ SCHEDULED_REPORTS : summarizes
+    USERS {
+        int id PK
+        string name
+        string email UK
+        string password_hash
+        int company_id FK
+        string role
+        boolean is_active
+    }
+    COMPANIES {
+        int id PK
+        string name
+        string slug UK
+        boolean is_active
+    }
+    CUSTOMERS {
+        int id PK
+        int company_id FK
+        string external_id UK
+        string customer_unique_id
+        string city
+        string state
+        string region
+    }
+    ORDERS {
+        int id PK
+        int company_id FK
+        string external_id UK
+        int customer_id FK
+        date order_date
+        string status
+    }
+    ORDER_ITEMS {
+        int id PK
+        int company_id FK
+        int order_id FK
+        int product_id FK
+        int seller_id FK
+        int item_number
+        int qty
+        float price
+        float freight_value
+    }
+    PRODUCTS {
+        int id PK
+        int company_id FK
+        string external_id UK
+        string category
+        float price
+        float est_cost
+    }
+    SELLERS {
+        int id PK
+        int company_id FK
+        string external_id UK
+        string city
+        string state
+    }
+    PAYMENTS {
+        int id PK
+        int company_id FK
+        int order_id FK
+        int sequence
+        string payment_type
+        float value
+    }
+    REVIEWS {
+        int id PK
+        int company_id FK
+        string external_id UK
+        int order_id FK
+        int score
+        string message
+    }
+    DATASET_IMPORTS {
+        int id PK
+        int company_id FK
+        string dataset_name
+        string dataset_type
+        string status
+        float quality_score
+        boolean is_synthetic
+        int records_imported
+    }
+    IMPORTED_SALES {
+        int id PK
+        int company_id FK
+        int dataset_import_id FK
+        int source_row
+        string order_key
+        string customer_key
+        date order_date
+        string product_key
+        int quantity
+        string payment_type
+        float unit_price
+        float unit_cost
+        float revenue
+        float profit
+        string order_month
+        int order_year
+    }
+    COMPANY_INVITES {
+        int id PK
+        int company_id FK
+        string email
+        string role
+        string token_hash UK
+        datetime expires_at
+        datetime accepted_at
+    }
+    SUBSCRIPTIONS {
+        int id PK
+        int company_id FK
+        string plan
+        string status
+        string billing_provider
+    }
+    AUDIT_LOGS {
+        int id PK
+        int company_id FK
+        int actor_user_id FK
+        string action
+        string resource_type
+        datetime created_at
+    }
+    SCHEDULED_REPORTS {
+        int id PK
+        int company_id FK
+        int dataset_import_id FK
+        string cadence
+        date period_start
+        date period_end
+    }
+    ERROR_EVENTS {
+        int id PK
+        int company_id FK
+        int actor_user_id FK
+        string trace_id
+        string route
+        string error_type
+    }
+```
+
+New registrations create an isolated company, a `business_owner`, and a free trial. Admins can manage company roles; owners/admins can create invites. The versioned migration records changes in `schema_migrations` and assigns existing rows to `legacy-workspace`. See [SaaS operations and deployment](./saas_operations.md) before upgrading or restoring a production database. Olist source rows represent one product line each, so imported quantity is `1`.
+
+## CSV import and analytics
+
+The authenticated `/data-import` page previews and profiles sales CSV or `.xlsx` files before import. Required fields are `order_id`, `order_date`, `quantity`, `unit_price`, and either `product_id` or `product_name`; optional fields include customer, category, region, city, state, status, payment type, unit cost, discount amount, and shipping fee. Discount and shipping inputs are transaction-line totals. Data is normalized in memory, invalid required rows and exact duplicates are removed, and outliers are detected with the IQR rule but retained. The quality score is based on the proportion of invalid and duplicate rows removed. Uploads are limited to 10 MB, 100,000 rows, and 50 MB uncompressed workbook size; uploaded files are not retained.
+
+The `/insights` page computes exploratory, sales, customer-retention, product-ranking, and regional summaries from the selected CSV import. The six interactive `/analytics` views operate on either normalized Olist records or one isolated CSV import; date, category, region, and payment filters affect metrics, charts, tables, and CSV export. The Executive Overview separately reports net sales and estimated profit only when discount amounts and unit costs are complete for all eligible rows; it excludes canceled/returned sales and reports shipping separately. See [business_queries.sql](./business_queries.sql) for 30 read-only normalized-schema business queries. The query examples use CTEs and window functions and target SQLite 3.25+; some SQL may be adaptable to MySQL 8+, but that does not make MySQL a supported DataVista application database.
+
+The authenticated `/reports` workspace builds summary, monthly, weekly, customer, product, and geography reports from the same selected non-synthetic database records. CSV and PDF exports are available through `/api/reports/export.csv` and `/api/reports/export.pdf`. For Power BI connection queries and the suggested semantic model, see the [Power BI integration guide](./power_bi_integration.md).
+
+## Olist import
+
+Download and extract the public dataset from [Kaggle's Olist dataset page](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). The importer expects these CSVs:
+
+- `olist_customers_dataset.csv`
+- `olist_orders_dataset.csv`
+- `olist_order_items_dataset.csv`
+- `olist_products_dataset.csv`
+- `olist_sellers_dataset.csv`
+- `olist_order_payments_dataset.csv`
+- `olist_order_reviews_dataset.csv`
+
+The importer reads files locally and does not fetch or redistribute the dataset. Customer state codes are mapped to Brazil's standard macro-regions for the existing regional dashboard. Olist does not include product names, discounts, or product costs in the product CSV; product IDs are used as fallback display names and `est_cost` remains unset. Estimated profit is unavailable when costs or discounts are not recorded. No company revenue, cost, or profit values are invented.
+
+Initialize the dedicated database, start the app with that same `DATABASE_URL`, and register the company before importing:
+
+```bash
+DATABASE_URL=sqlite:///olist.db python -m scripts.init_db --no-demo
+```
+
+Start the app with the same `DATABASE_URL` and register a company in the browser:
+
+```bash
+DATABASE_URL=sqlite:///olist.db python app.py
+```
+
+In a second terminal, find the registered company's ID and import into it:
+
+```bash
+sqlite3 instance/olist.db 'SELECT id, name FROM companies;'
+DATABASE_URL=sqlite:///olist.db python -m scripts.import_olist --company-id COMPANY_ID /path/to/olist/csvs
+```
+
+Replace `COMPANY_ID` with the numeric ID returned by the query. The importer validates file presence and foreign-key references, runs in a transaction, and records Olist provenance with `is_synthetic = false`. It refuses to import into a target workspace that already contains business data. Olist identifiers are namespaced per company internally and normalized in report output.
+
+## Initialization and synthetic fallback
+
+```bash
+python -m scripts.init_db
+```
+
+Initialization creates missing tables, applies compatibility changes, and applies the versioned SaaS tenant migration. Startup demo seeding is controlled by `SEED_DEMO_DATA`; set it to `true` to insert deterministic synthetic sample records only when the database is empty. The sample source is recorded as synthetic under a separate demo workspace. The supplied `.env.example` sets `SEED_DEMO_DATA=false`. Use `python -m scripts.init_db --no-demo` to initialize schema only.
+
+The Phase 0 `user` table is retained; existing accounts are copied into `users` during initialization and old roles are migrated. Existing users and business rows are assigned to `legacy-workspace`, not exposed to newly registered companies. See [SaaS operations and deployment](./saas_operations.md) for migration, backup/restore, scheduled report, and billing provider limitations.
+
+## Inspect the database
+
+```bash
+sqlite3 instance/datavista.db '.tables'
+sqlite3 instance/datavista.db '.schema orders'
+sqlite3 instance/datavista.db 'SELECT dataset_name, is_synthetic, records_imported FROM dataset_imports;'
+python -m scripts.tenant_integrity
+```
+
+`scripts.tenant_integrity` reports aggregate tenant ownership, orphan, cross-company, constraint, index, and migration-history findings using a read-only SQLite connection. It does not print row contents or assign ownership. SQLite backups created or restored by `scripts.db_backup` are accepted only when both `integrity_check` and `foreign_key_check` pass.
+
+For a custom SQLite URL such as `sqlite:///olist.db`, inspect `instance/olist.db`. MySQL clients may inspect an independently managed MySQL server, but DataVista's current migration and backup tooling do not support using it as the application database.

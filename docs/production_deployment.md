@@ -1,0 +1,197 @@
+# Production deployment preparation
+
+This guide documents a deployment shape; it does not deploy DataVista or certify
+any provider, host, or workload. No staging or production service was available
+for validation.
+
+## Current support boundary
+
+- The application factory reads `DATABASE_URL`, but the current tenant schema
+  migration explicitly supports SQLite only and raises before applying on any
+  other dialect (`datavista/schema_migrations.py`, `upgrade_tenant_schema`).
+- `PyMySQL` is installed, but this alone does not make the application,
+  migrations, or backup/restore path MySQL-supported. Do not deploy the current
+  application against MySQL.
+- SQLite is the only database configuration supported by the current
+  initialization, migration, and built-in backup tooling. It is appropriate only
+  for a single-host, modest-write workload that has been load-tested for the
+  expected concurrency and data volume. SQLite write contention and local-disk
+  availability are operational constraints; automated tests do not establish
+  capacity.
+- The default development server (`python app.py`) is not a production server.
+- No Dockerfile, Compose file, or Docker ignore file exists. Docker was
+  unavailable during this preparation, so no image configuration or build is
+  claimed.
+
+## Recommended architecture
+
+```text
+Browser
+  └── HTTPS :443
+      └── Nginx (TLS termination, request limits, proxy headers)
+          └── Gunicorn (loopback only, app:app)
+              └── SQLite file on protected persistent local storage
+```
+
+Keep TLS certificates and private keys in the host's approved certificate
+management system. Do not expose Gunicorn directly to the network. Start with a
+single synchronous Gunicorn worker for SQLite, then measure before changing
+worker count or concurrency; no load test has established a safe scale-out
+configuration.
+
+Install dependencies into a release-specific virtual environment and run from
+the application root, which contains `app.py`, `datavista/`, `docs/routes.py`,
+`templates/`, and `static/`. Static assets are served by Flask in the current
+application; there is no separate frontend build step. Nginx can proxy all
+application paths initially. Validate any static-file offload or cache rules
+before enabling them.
+
+Example Gunicorn command (run as a dedicated, non-root service account):
+
+```bash
+gunicorn --workers 1 --bind 127.0.0.1:8000 \
+  --access-logfile - --error-logfile - app:app
+```
+
+Set environment variables through the deployment's secret/environment manager,
+not through this command line or a committed file. If using a protected
+`EnvironmentFile`, keep it outside the source tree and readable only by the
+service account.
+
+Nginx must overwrite forwarded host/protocol headers and only trust the real
+client-address chain configured for that host. Configure each `PROXY_FIX_X_*`
+count to the exact number of controlled proxy hops for that header; leave it at
+`0` otherwise. Do not enable ProxyFix for headers that an internet client can
+provide directly. With one Nginx hop that overwrites the forwarded values, the
+usual counts are `PROXY_FIX_X_FOR=1`, `PROXY_FIX_X_PROTO=1`, and
+`PROXY_FIX_X_HOST=1`; confirm the actual topology first.
+
+An illustrative proxy location (certificate and server-name configuration are
+intentionally host-specific):
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+}
+```
+
+Restrict the listener/firewall so only Nginx can reach Gunicorn. Configure TLS
+protocols, certificates, renewal, request-body limits, timeouts, and access
+logging according to the host's security baseline. Do not assume the illustrative
+snippet is a complete TLS or production Nginx configuration.
+
+## Environment and secrets
+
+See [production environment variables](./production_environment_variables.md)
+for the complete list. In production:
+
+1. Set `DATAVISTA_ENV=production`.
+2. Provide a generated, high-entropy `SECRET_KEY` of at least 64 non-whitespace
+   characters with sufficient character variety. Production refuses an absent
+   or weak key.
+3. Set `DATABASE_URL` to a protected SQLite file on persistent local storage,
+   for example `sqlite:////var/lib/datavista/datavista.db`. Create the parent
+   directory with ownership and permissions restricted to the service account.
+4. Keep `FLASK_DEBUG=false`, `SEED_DEMO_DATA=false`, and do not enable automatic
+   initialization. Production mode forces debug off, demo seeding off, secure
+   cookies on, and automatic DB initialization off even if those values are
+   overridden.
+5. Keep `.env` out of source control. `.gitignore` excludes it, but this
+   workspace is not a Git repository, so tracked-file history and secret
+   scanning could not be verified.
+
+The supplied `.env.example` is for local development (`DATAVISTA_ENV=development`,
+`SESSION_COOKIE_SECURE=false`) and is not a production environment file. Do not
+copy it unchanged to a production host.
+
+## Database initialization and application release
+
+Web-worker startup does not create tables or run migrations. For a new empty
+SQLite database, or an approved SQLite schema upgrade:
+
+1. For an existing database, stop application workers and scheduled jobs and
+   create/verify a backup first.
+2. Use the same `DATABASE_URL` and production environment settings as the web
+   service.
+3. Run the one-off initializer with synthetic data explicitly disabled:
+
+   ```bash
+   python -m scripts.init_db --no-demo
+   ```
+
+4. Run `python -m scripts.tenant_integrity` and confirm migration revisions,
+   ownership, constraints, and orphan checks.
+5. Start the Gunicorn service only after initialization and validation succeed.
+
+Do not run schema initialization concurrently with web workers or scheduled
+jobs. Test every migration against a disposable copy before a production
+upgrade. MySQL initialization is currently unsupported; do not use the example
+MySQL URL until non-SQLite migrations and recovery procedures have been
+implemented and tested.
+
+## Security and application operations
+
+- Authentication, tenant-scoped queries/writes, CSRF, database-backed auth
+  throttling, secure production cookies, and generic production error responses
+  are implemented and covered by tests. See [the security audit](../P2_3_SECURITY_AUDIT.md).
+- `/health` performs a lightweight database availability check and returns
+  `503` if unavailable. It is not a complete readiness, migration, or dependency
+  health check.
+- Upload handling is bounded by the configured request, row, and workbook-size
+  limits; uploaded source files are not retained. These limits are not a
+  substitute for host-level request limits and monitoring.
+- The optional LLM provider is disabled when `LLM_API_KEY` is empty. A remote
+  endpoint must use HTTPS. Review provider privacy, retention, region, and
+  contractual terms before enabling it.
+- The application logs diagnostic tracebacks for unhandled errors. User-facing
+  responses do not include exception text. Restrict, rotate, monitor, and retain
+  server logs according to an approved policy; do not log environment values,
+  database credentials, API keys, or imported row contents.
+- Configure and monitor daily report jobs separately. No process manager,
+  scheduler, email delivery, payment processor, or alerting provider is included.
+
+## Backups and recovery
+
+The built-in backup utility is SQLite-only. It verifies `integrity_check` and
+`foreign_key_check`, writes backup files with mode `0600`, and logs a SHA-256
+digest. It does not encrypt backups or replicate them off-host. Backups contain
+the complete database (all tenants, password hashes, audit records, and business
+records); restrict access accordingly.
+
+Example backup:
+
+```bash
+python -m scripts.db_backup backup \
+  /secure/backups/datavista/datavista-YYYYMMDD.sqlite
+```
+
+Example isolated restore drill:
+
+```bash
+python -m scripts.db_backup drill \
+  /secure/backups/datavista/datavista-YYYYMMDD.sqlite \
+  --directory /secure/drills/datavista
+```
+
+For an actual restore, stop all web workers and scheduled jobs first, preserve
+the current database, and then use the explicit `--confirm` restore command
+described in [disaster recovery](./disaster_recovery.md). Re-run SQLite
+initialization and tenant diagnostics before restarting workers. Automated
+drills must use an isolated copy and must never overwrite the live database.
+Encryption, off-site replication, monitoring, RPO/RTO approval, and MySQL
+recovery remain operational work.
+
+## Readiness decision
+
+The source contains production safeguards and an SQLite/Gunicorn deployment
+path, but no staging environment, managed secrets, TLS proxy, production storage,
+capacity test, or operational backup monitoring was validated here. The current
+application is **not ready for production deployment**. Staging readiness is
+also **not established** until a disposable staging host validates deployment,
+SQLite persistence, proxy trust, migrations, backup/restore, and workload
+behavior.

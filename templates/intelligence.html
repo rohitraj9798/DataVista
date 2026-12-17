@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Business Intelligence Assistant — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="data-tools-page">
+  <div class="interactive-analytics intelligence-page" data-intelligence-root
+       data-dataset-id="{{ selected_dataset.id if selected_dataset else '' }}"
+       data-ask-url="{{ url_for('web.intelligence_ask') }}"
+       data-health-url="{{ url_for('web.intelligence_health') }}"
+       data-alerts-url="{{ url_for('web.intelligence_alerts') }}">
+    <header class="tools-header analytics-header">
+      <a class="brand" href="{{ url_for('web.dashboard') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+      <nav aria-label="Main navigation">
+        <a href="{{ url_for('web.dashboard') }}">Overview</a>
+        <a href="{{ url_for('web.interactive_analytics', section='overview') }}">Analytics</a>
+        <a href="{{ url_for('web.machine_learning_page') }}">ML &amp; Simulation</a>
+        <a href="{{ url_for('web.reports_page') }}">Reports</a>
+        <a href="{{ url_for('web.data_import') }}">Import data</a>
+        <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+        <form method="post" action="{{ url_for('web.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-secondary" type="submit">Sign out</button>
+        </form>
+      </nav>
+    </header>
+
+    <main class="tools-content analytics-content">
+      <section class="tools-heading tools-heading-row">
+        <div>
+          <span class="form-step">DATAVISTA BUSINESS INTELLIGENCE ASSISTANT</span>
+          <h1>Ask. Understand. Act.</h1>
+          <p>Answers, business health, and alerts calculated from the selected dataset.</p>
+        </div>
+        {% if datasets %}
+          <label class="dataset-select" for="intelligence-dataset">
+            <span>Dataset</span>
+            <select id="intelligence-dataset">
+              {% for dataset in datasets %}
+                <option value="{{ dataset.id }}" {% if selected_dataset and dataset.id == selected_dataset.id %}selected{% endif %}>{{ dataset.dataset_name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        {% endif %}
+      </section>
+
+      {% if selected_dataset %}
+        <section class="intelligence-grid">
+          <article class="panel glass-panel intelligence-ask-panel">
+            <div class="panel-heading">
+              <div><h2>Ask DataVista</h2><p>Business questions become constrained, database-backed analyses.</p></div>
+              <i data-lucide="sparkles"></i>
+            </div>
+            <form id="intelligence-ask-form">
+              <label for="intelligence-question">Your question</label>
+              <textarea id="intelligence-question" maxlength="500" required placeholder="Example: Show monthly revenue by category"></textarea>
+              <div class="intelligence-ask-actions">
+                <small>When configured, only your question is sent to the LLM provider. Business records and customer identifiers stay on the server.</small>
+                <button class="button button-primary" type="submit" id="intelligence-ask-button"><i data-lucide="send"></i> Ask</button>
+              </div>
+            </form>
+            <div class="intelligence-examples" aria-label="Question examples">
+              <button type="button" data-question-example="Show monthly revenue">Monthly revenue</button>
+              <button type="button" data-question-example="Compare revenue by year">Yearly comparison</button>
+              <button type="button" data-question-example="What is my COGS and estimated profit?">COGS and profit</button>
+              <button type="button" data-question-example="Forecast revenue for the next 30 days">Revenue forecast</button>
+              <button type="button" data-question-example="Summarize my business and recommendations">Business overview</button>
+              <button type="button" data-question-example="What is my customer churn risk?">Churn insights</button>
+            </div>
+            <p class="intelligence-message" id="intelligence-message" role="status" aria-live="polite" hidden></p>
+            <div class="intelligence-history-heading">
+              <h3>Conversation</h3>
+              <button class="button button-secondary" type="button" id="intelligence-clear-history">Clear</button>
+            </div>
+            <div class="intelligence-chat-history" id="intelligence-history" role="log" aria-live="polite" aria-relevant="additions">
+              <p class="intelligence-muted">Ask a question to start a conversation. History stays in this page session.</p>
+            </div>
+          </article>
+
+          <article class="panel glass-panel intelligence-health-panel">
+            <div class="panel-heading">
+              <div><h2>Business health</h2><p>Explainable score from five measurable components.</p></div>
+              <i data-lucide="heart-pulse"></i>
+            </div>
+            <div class="health-score-line">
+              <strong id="health-score">—</strong><span>/100</span>
+              <small id="health-coverage">Calculating data coverage</small>
+            </div>
+            <p class="health-formula" id="health-formula"></p>
+            <div class="health-components" id="health-components">
+              <p class="intelligence-muted">Loading data-backed component scores…</p>
+            </div>
+          </article>
+
+          <article class="panel glass-panel intelligence-alerts-panel">
+            <div class="panel-heading">
+              <div><h2>Smart business alerts</h2><p>Threshold-based changes with supporting metrics and actions.</p></div>
+              <i data-lucide="bell-ring"></i>
+            </div>
+            <div class="intelligence-alert-list" id="intelligence-alerts">
+              <p class="intelligence-muted">Checking available periods…</p>
+            </div>
+          </article>
+        </section>
+      {% else %}
+        <section class="panel glass-panel analytics-empty">
+          <span class="placeholder-icon"><i data-lucide="database"></i></span>
+          <h2>No real dataset connected</h2>
+          <p>Import a CSV or the public Olist dataset before requesting analysis. Synthetic demo data is excluded.</p>
+          <a class="button button-primary" href="{{ url_for('web.data_import') }}"><i data-lucide="file-up"></i> Import a CSV</a>
+        </section>
+      {% endif %}
+    </main>
+  </div>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+  {% if selected_dataset %}<script src="{{ url_for('static', filename='js/intelligence.js') }}" defer></script>{% endif %}
+</body>
+</html>

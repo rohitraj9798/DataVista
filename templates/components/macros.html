@@ -1,0 +1,11 @@
+{% macro kpi_card(icon, title, metric_id, helper) -%}
+<article class="kpi-card glass-panel" data-kpi-card>
+  <div class="kpi-top">
+    <span class="kpi-icon"><i data-lucide="{{ icon }}"></i></span>
+    <span class="kpi-dots" aria-hidden="true"><i data-lucide="ellipsis"></i></span>
+  </div>
+  <p class="kpi-label">{{ title }}</p>
+  <strong class="kpi-value" id="{{ metric_id }}" data-metric="{{ metric_id }}">—</strong>
+  <p class="kpi-helper" id="{{ metric_id }}-helper">{{ helper }}</p>
+</article>
+{%- endmacro %}

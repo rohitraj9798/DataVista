@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>DataVista — {{ 'Create account' if mode == 'register' else 'Sign in' }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="auth-page">
+  <main class="auth-layout">
+    <section class="auth-story">
+      <a class="brand" href="{{ url_for('web.home') }}">
+        <span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span>
+      </a>
+      <div class="auth-story-copy">
+        <span class="eyebrow"><span class="eyebrow-dot"></span> Commerce, in focus</span>
+        <h1>{{ 'A workspace for your next clear view.' if mode == 'register' else 'Good to have you back.' }}</h1>
+        <p>{{ 'Create your company workspace and invite your team when you are ready.' if mode == 'register' else 'Sign in to continue to your commerce analytics workspace.' }}</p>
+        <div class="auth-orbit" aria-hidden="true">
+          <span class="orbit-ring ring-one"></span><span class="orbit-ring ring-two"></span>
+          <span class="orbit-core"><i data-lucide="orbit"></i></span>
+          <span class="orbit-node node-one"></span><span class="orbit-node node-two"></span><span class="orbit-node node-three"></span>
+        </div>
+      </div>
+      <p class="auth-footnote"><i data-lucide="lock-keyhole"></i> Your workspace starts with your data—not sample results.</p>
+    </section>
+
+    <section class="auth-form-side">
+      <div class="auth-topline">
+        <a class="back-link" href="{{ url_for('web.home') }}"><i data-lucide="arrow-left"></i> Back to home</a>
+        <button class="icon-button theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+      </div>
+      <div class="auth-card">
+        <span class="form-step">{{ 'GET STARTED' if mode == 'register' else 'WELCOME BACK' }}</span>
+        <h2>{{ 'Create your account' if mode == 'register' else 'Sign in to DataVista' }}</h2>
+        <p class="form-intro">{{ 'Start a private workspace for your company data.' if mode == 'register' else 'Enter your details to open your workspace.' }}</p>
+        {% for message in get_flashed_messages() %}
+          <div class="form-alert" role="alert"><i data-lucide="circle-alert"></i>{{ message }}</div>
+        {% endfor %}
+        <form method="post" class="auth-form">
+          {% if mode == 'register' %}
+            <label for="name">Name</label>
+            <div class="input-wrap"><i data-lucide="user-round"></i><input id="name" name="name" autocomplete="name" maxlength="80" placeholder="Your name" required></div>
+            <label for="company_name">Company name</label>
+            <div class="input-wrap"><i data-lucide="building-2"></i><input id="company_name" name="company_name" autocomplete="organization" maxlength="120" placeholder="Your company" required></div>
+          {% endif %}
+          <label for="email">Email address</label>
+          <div class="input-wrap"><i data-lucide="mail"></i><input id="email" name="email" type="email" autocomplete="email" maxlength="120" placeholder="you@example.com" required></div>
+          <label for="password">Password</label>
+          <div class="input-wrap"><i data-lucide="key-round"></i><input id="password" name="password" type="password" autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}" minlength="8" maxlength="128" placeholder="At least 8 characters" required></div>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-primary auth-submit" type="submit">{{ 'Create account' if mode == 'register' else 'Sign in' }} <i data-lucide="arrow-right"></i></button>
+        </form>
+        <p class="auth-switch">
+          {% if mode == 'register' %}Already have an account? <a href="{{ url_for('web.login') }}">Sign in</a>
+          {% else %}New to DataVista? <a href="{{ url_for('web.register') }}">Create an account</a>{% endif %}
+        </p>
+        <div class="auth-divider"><span></span><small>DATA-VIEW FIRST</small><span></span></div>
+        <p class="auth-privacy"><i data-lucide="badge-check"></i> Metrics stay blank until verified dataset records are available.</p>
+      </div>
+      <span class="auth-copyright">© DataVista · E-commerce intelligence workspace</span>
+    </section>
+  </main>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+</body>
+</html>

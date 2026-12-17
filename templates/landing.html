@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <title>DataVista — Commerce, in focus</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="landing-page">
+  <header class="marketing-nav">
+    <a class="brand" href="{{ url_for('web.home') }}" aria-label="DataVista home">
+      <span class="brand-mark"><i data-lucide="orbit"></i></span>
+      <span>DataVista</span>
+    </a>
+    <button class="icon-button mobile-nav-toggle" type="button" data-marketing-toggle aria-label="Open menu" aria-expanded="false">
+      <i data-lucide="menu"></i>
+    </button>
+    <nav class="marketing-links" id="marketing-links" aria-label="Main navigation">
+      <a href="#platform">Platform</a>
+      <a href="#approach">Our approach</a>
+    </nav>
+    <div class="nav-actions">
+      <button class="icon-button theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+        <i data-lucide="sun"></i>
+      </button>
+      <a class="text-link nav-login" href="{{ url_for('web.login') }}">Sign in</a>
+      <a class="button button-primary button-small" href="{{ url_for('web.register') }}">Get started <i data-lucide="arrow-up-right"></i></a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero section-wrap">
+      <div class="hero-copy reveal">
+        <div class="eyebrow"><span class="eyebrow-dot"></span> A clearer view of commerce</div>
+        <h1>Make room for<br>the <span class="gradient-text">real signal.</span></h1>
+        <p class="hero-lede">DataVista brings your commerce data into focus with a thoughtful analytics workspace—built to make the details easier to explore.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="{{ url_for('web.register') }}">Explore DataVista <i data-lucide="arrow-right"></i></a>
+          <a class="button button-secondary" href="#platform"><i data-lucide="play"></i> See how it works</a>
+        </div>
+        <div class="hero-note"><i data-lucide="database"></i><span>Designed for real datasets. No sample business results.</span></div>
+      </div>
+
+      <div class="preview-wrap reveal" aria-label="Decorative dashboard design preview">
+        <div class="preview-glow"></div>
+        <div class="preview-window glass-panel">
+          <div class="preview-topbar">
+            <div class="window-dots"><span></span><span></span><span></span></div>
+            <span class="preview-title">Workspace preview</span>
+            <span class="preview-label"><i data-lucide="sparkles"></i> Design preview</span>
+          </div>
+          <div class="preview-content">
+            <div class="preview-sidebar">
+              <span class="preview-brand-mark"><i data-lucide="orbit"></i></span>
+              <span class="preview-nav active"></span><span class="preview-nav"></span><span class="preview-nav"></span><span class="preview-nav"></span>
+            </div>
+            <div class="preview-main">
+              <div class="preview-heading"><span></span><span></span></div>
+              <div class="preview-metrics">
+                <div class="preview-metric"><span></span><b></b><small></small></div>
+                <div class="preview-metric"><span></span><b></b><small></small></div>
+                <div class="preview-metric"><span></span><b></b><small></small></div>
+              </div>
+              <div class="preview-chart">
+                <div class="preview-chart-heading"><span></span><span></span></div>
+                <div class="chart-lines"><span></span><span></span><span></span><span></span></div>
+                <svg viewBox="0 0 520 132" role="presentation" aria-hidden="true">
+                  <defs><linearGradient id="preview-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#9a7cff" stop-opacity=".28"/><stop offset="1" stop-color="#9a7cff" stop-opacity="0"/></linearGradient></defs>
+                  <path d="M0 104 C42 95 50 89 83 92 S126 61 166 75 S217 48 260 65 S303 30 344 48 S397 24 426 39 S475 10 520 18 L520 132 L0 132Z" fill="url(#preview-fill)"/>
+                  <path d="M0 104 C42 95 50 89 83 92 S126 61 166 75 S217 48 260 65 S303 30 344 48 S397 24 426 39 S475 10 520 18" fill="none" stroke="#a78bfa" stroke-width="3" stroke-linecap="round"/>
+                </svg>
+                <div class="preview-placeholder">Visual design only · no business data</div>
+              </div>
+              <div class="preview-bottom"><span></span><span></span><span></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="float-chip chip-top"><i data-lucide="scan-line"></i> Built around clarity</div>
+        <div class="float-chip chip-bottom"><i data-lucide="shield-check"></i> Your data, your context</div>
+      </div>
+    </section>
+
+    <section class="trust-strip section-wrap" id="approach">
+      <span>AN ANALYTICS FOUNDATION FOR</span>
+      <div><i data-lucide="shopping-bag"></i> Commerce teams</div>
+      <div><i data-lucide="layers-3"></i> Growing catalogs</div>
+      <div><i data-lucide="bar-chart-3"></i> Curious operators</div>
+    </section>
+
+    <section class="platform-section section-wrap" id="platform">
+      <div class="section-heading reveal">
+        <span class="eyebrow">A better starting point</span>
+        <h2>Understand the whole picture.<br><span class="muted-gradient">Keep the details honest.</span></h2>
+        <p>DataVista is being built around useful context, clear data provenance, and visualizations that reflect the dataset you actually connect.</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature-card glass-panel reveal">
+          <span class="feature-icon violet"><i data-lucide="layout-dashboard"></i></span>
+          <h3>A focused overview</h3>
+          <p>Bring key commerce measures into one calm, readable workspace.</p>
+          <span class="feature-index">01</span>
+        </article>
+        <article class="feature-card glass-panel reveal">
+          <span class="feature-icon blue"><i data-lucide="database"></i></span>
+          <h3>Grounded in your data</h3>
+          <p>See when a dataset is connected, and when a metric is not available.</p>
+          <span class="feature-index">02</span>
+        </article>
+        <article class="feature-card glass-panel reveal">
+          <span class="feature-icon mint"><i data-lucide="chart-no-axes-combined"></i></span>
+          <h3>Made to explore</h3>
+          <p>Trace patterns across time, products, and the dimensions your data supports.</p>
+          <span class="feature-index">03</span>
+        </article>
+      </div>
+    </section>
+
+    <section class="closing-cta section-wrap reveal">
+      <div class="cta-orb"></div>
+      <span class="eyebrow">Start with a clear foundation</span>
+      <h2>Your next useful insight<br>starts with <span class="gradient-text">good data.</span></h2>
+      <p>Create a workspace and connect a dataset when you’re ready.</p>
+      <a class="button button-primary" href="{{ url_for('web.register') }}">Create your workspace <i data-lucide="arrow-right"></i></a>
+    </section>
+  </main>
+  <footer class="marketing-footer section-wrap">
+    <a class="brand" href="{{ url_for('web.home') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+    <span>Built for thoughtful commerce analytics.</span>
+    <a href="{{ url_for('web.login') }}">Sign in <i data-lucide="arrow-up-right"></i></a>
+  </footer>
+
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+</body>
+</html>

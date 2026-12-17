@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <meta name="theme-color" content="#0b1020">
+  <title>{{ section.label }} — DataVista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="data-tools-page">
+  <div class="interactive-analytics" data-analytics-root
+       data-section="{{ section.slug }}"
+       data-dataset-id="{{ dataset_id }}"
+       data-data-url="{{ url_for('web.analytics_data') }}"
+       data-export-url="{{ url_for('web.export_analytics_csv') }}">
+    <header class="tools-header analytics-header">
+      <a class="brand" href="{{ url_for('web.dashboard') }}"><span class="brand-mark"><i data-lucide="orbit"></i></span><span>DataVista</span></a>
+      <nav aria-label="Main navigation">
+        <a href="{{ url_for('web.dashboard') }}">Overview</a>
+        <a href="{{ url_for('web.intelligence_page') }}">AI Intelligence</a>
+        <a href="{{ url_for('web.machine_learning_page') }}">ML &amp; Simulation</a>
+        <a href="{{ url_for('web.reports_page') }}">Reports</a>
+        <a href="{{ url_for('web.data_import') }}">Import data</a>
+        <a href="{{ url_for('web.analytics_page') }}">EDA</a>
+        <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+        <form method="post" action="{{ url_for('web.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-secondary" type="submit">Sign out</button>
+        </form>
+      </nav>
+    </header>
+
+    <main class="tools-content analytics-content">
+      <section class="tools-heading tools-heading-row">
+        <div>
+          <span class="form-step">COMMERCE ANALYTICS</span>
+          <h1>{{ section.label }}</h1>
+          <p>Interactive business metrics calculated from the selected database records.</p>
+        </div>
+        {% if datasets %}
+          <label class="dataset-select" for="analytics-dataset">
+            <span>Dataset</span>
+            <select id="analytics-dataset">
+              {% for dataset in datasets %}
+                <option value="{{ dataset.id }}" {% if selected_dataset and dataset.id == selected_dataset.id %}selected{% endif %}>{{ dataset.dataset_name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        {% endif %}
+      </section>
+
+      <nav class="analytics-tabs" aria-label="Analytics pages">
+        {% for item in sections %}
+          <a class="analytics-tab {{ 'active' if item.slug == section.slug else '' }}"
+             href="{{ url_for('web.interactive_analytics', section=item.slug) }}"
+             data-section-link="{{ item.slug }}"><i data-lucide="{{ item.icon }}"></i><span>{{ item.label }}</span></a>
+        {% endfor %}
+      </nav>
+
+      <section class="panel glass-panel analytics-filter-panel" aria-label="Analytics filters">
+        <div class="analytics-filters">
+          <label>Date from<input id="filter-start" type="date" value="{{ date_start }}" {% if not selected_dataset %}disabled{% endif %}></label>
+          <label>Date to<input id="filter-end" type="date" value="{{ date_end }}" {% if not selected_dataset %}disabled{% endif %}></label>
+          <label>Category<select id="filter-category" {% if not selected_dataset %}disabled{% endif %}>
+            <option value="">All categories</option>
+            {% for value in filter_options.categories %}<option value="{{ value }}" {% if value == selected_category %}selected{% endif %}>{{ value }}</option>{% endfor %}
+          </select></label>
+          <label>Region<select id="filter-region" {% if not selected_dataset %}disabled{% endif %}>
+            <option value="">All regions</option>
+            {% for value in filter_options.regions %}<option value="{{ value }}" {% if value == selected_region %}selected{% endif %}>{{ value }}</option>{% endfor %}
+          </select></label>
+          <label>Payment<select id="filter-payment" {% if not selected_dataset %}disabled{% endif %}>
+            <option value="">All payment types</option>
+            {% for value in filter_options.payment_types %}<option value="{{ value }}" {% if value == selected_payment_type %}selected{% endif %}>{{ value }}</option>{% endfor %}
+          </select></label>
+          <button class="button button-primary" id="apply-analytics-filters" type="button" {% if not selected_dataset %}disabled{% endif %}>Apply filters</button>
+          <a class="button button-secondary export-button" id="export-analytics" href="{{ url_for('web.export_analytics_csv') }}" {% if not selected_dataset %}aria-disabled="true"{% endif %}><i data-lucide="download"></i> Export CSV</a>
+        </div>
+      </section>
+
+      <p class="dashboard-alert analytics-alert" id="analytics-alert" role="alert" hidden></p>
+
+      {% if selected_dataset %}
+        <section class="tool-kpi-grid analytics-kpi-grid" aria-label="Key performance indicators">
+          <article class="panel glass-panel tool-kpi"><span>Gross Revenue</span><strong id="kpi-revenue" data-kpi>—</strong><small>Non-canceled order items</small></article>
+          <article class="panel glass-panel tool-kpi"><span>Estimated Profit</span><strong id="kpi-profit" data-kpi>—</strong><small id="profit-helper">Requires complete unit cost data</small></article>
+          <article class="panel glass-panel tool-kpi"><span>Orders</span><strong id="kpi-orders" data-kpi>—</strong><small>Distinct, non-canceled orders</small></article>
+          <article class="panel glass-panel tool-kpi"><span>Customers</span><strong id="kpi-customers" data-kpi>—</strong><small>Identified customers in selection</small></article>
+          <article class="panel glass-panel tool-kpi"><span>Average order value</span><strong id="kpi-aov" data-kpi>—</strong><small>Gross revenue per order</small></article>
+          <article class="panel glass-panel tool-kpi"><span>Estimated Profit Margin</span><strong id="kpi-margin" data-kpi>—</strong><small>Estimated profit divided by net revenue</small></article>
+        </section>
+        <section class="accounting-strip analytics-accounting-strip" aria-label="Revenue accounting details">
+          <div><span>Gross Revenue</span><strong id="analytics-gross-revenue">—</strong></div>
+          <div><span>Recorded Discounts</span><strong id="analytics-discounts">—</strong></div>
+          <div><span>Net Revenue</span><strong id="analytics-net-revenue">—</strong></div>
+        </section>
+        <p class="ml-note">Discounts and net revenue are available only when discount data is complete for the selected records.</p>
+
+        <section class="analytics-view-grid">
+          <article class="panel glass-panel analytics-view-card" data-view="overview sales profit">
+            <div class="panel-heading"><div><h2>Monthly gross revenue and estimated profit</h2><p>Gross revenue and available estimated profit by order month</p></div><i data-lucide="chart-no-axes-combined"></i></div>
+            <div class="interactive-chart"><canvas id="chart-monthly"></canvas><div class="chart-placeholder" data-chart-empty><strong>Waiting for dataset records</strong><span>Metrics are calculated from the selected records.</span></div></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="overview products">
+            <div class="panel-heading"><div><h2>Category performance</h2><p>Gross revenue by product category</p></div><i data-lucide="chart-pie"></i></div>
+            <div class="interactive-chart interactive-chart-compact"><canvas id="chart-categories"></canvas><div class="chart-placeholder" data-chart-empty><strong>No category data</strong><span>Adjust the filters or dataset.</span></div></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="overview products">
+            <div class="panel-heading"><div><h2>Top products</h2><p>Gross revenue ranking</p></div><i data-lucide="package"></i></div>
+            <div class="interactive-chart interactive-chart-compact"><canvas id="chart-products"></canvas><div class="chart-placeholder" data-chart-empty><strong>No product data</strong><span>Adjust the filters or dataset.</span></div></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="overview customers">
+            <div class="panel-heading"><div><h2>Customer growth</h2><p>Distinct customers with purchases per month</p></div><i data-lucide="users-round"></i></div>
+            <div class="interactive-chart"><canvas id="chart-customers"></canvas><div class="chart-placeholder" data-chart-empty><strong>No customer data</strong><span>Customer IDs are needed for this analysis.</span></div></div>
+            <div class="analysis-stat-line"><span>Repeat customer rate</span><strong id="customer-repeat-rate">Unavailable</strong></div>
+            <div class="analysis-stat-line"><span>Repeat customers</span><strong id="repeat-customer-count">—</strong></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="overview geography">
+            <div class="panel-heading"><div><h2>Regional sales</h2><p>Revenue grouped by customer region</p></div><i data-lucide="map-pinned"></i></div>
+            <div class="interactive-chart"><canvas id="chart-regions"></canvas><div class="chart-placeholder" data-chart-empty><strong>No regional data</strong><span>Adjust the filters or dataset.</span></div></div>
+          </article>
+
+          <article class="panel glass-panel analytics-view-card" data-view="sales">
+            <div class="panel-heading"><div><h2>Orders by status</h2><p>Distinct orders in the selected range</p></div><i data-lucide="clipboard-list"></i></div>
+            <div class="interactive-chart interactive-chart-compact"><canvas id="chart-status"></canvas><div class="chart-placeholder" data-chart-empty><strong>No order status data</strong><span>Adjust the filters or dataset.</span></div></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="sales">
+            <div class="panel-heading"><div><h2>Payment mix</h2><p>Recorded payment value by type</p></div><i data-lucide="credit-card"></i></div>
+            <div class="interactive-chart interactive-chart-compact"><canvas id="chart-payments"></canvas><div class="chart-placeholder" data-chart-empty><strong>No payment data</strong><span>Payment types are optional in CSV uploads.</span></div></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="customers">
+            <div class="panel-heading"><div><h2>Highest-value customers</h2><p>Ranked by recorded gross revenue</p></div><i data-lucide="user-round"></i></div>
+            <div class="table-scroll"><table class="orders-table sortable-table" data-table="customers"><thead><tr><th data-sort-key="customer">CUSTOMER</th><th data-sort-key="orders" class="align-right">ORDERS</th><th data-sort-key="revenue" class="align-right">GROSS REVENUE</th></tr></thead><tbody id="customer-rows"></tbody></table></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="products">
+            <div class="panel-heading"><div><h2>Product performance</h2><p>Units, gross revenue, and margin inputs</p></div><i data-lucide="package-search"></i></div>
+            <div class="table-scroll"><table class="orders-table sortable-table" data-table="products"><thead><tr><th data-sort-key="product">PRODUCT</th><th data-sort-key="category">CATEGORY</th><th data-sort-key="units" class="align-right">UNITS</th><th data-sort-key="revenue" class="align-right">GROSS REVENUE</th></tr></thead><tbody id="product-rows"></tbody></table></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="profit">
+            <div class="panel-heading"><div><h2>Estimated profit by category</h2><p>Unavailable if product costs or discounts are incomplete</p></div><i data-lucide="badge-dollar-sign"></i></div>
+            <div class="interactive-chart interactive-chart-compact"><canvas id="chart-profit-category"></canvas><div class="chart-placeholder" data-chart-empty><strong>Estimated profit data unavailable</strong><span>Provide unit cost and discount data for every included item.</span></div></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="profit">
+            <div class="panel-heading"><div><h2>Estimated profit contributors</h2><p>Products ranked by calculated estimated profit</p></div><i data-lucide="trending-up"></i></div>
+            <div class="table-scroll"><table class="orders-table sortable-table" data-table="profit-products"><thead><tr><th data-sort-key="product">PRODUCT</th><th data-sort-key="revenue" class="align-right">GROSS REVENUE</th><th data-sort-key="profit" class="align-right">ESTIMATED PROFIT</th></tr></thead><tbody id="profit-product-rows"></tbody></table></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="geography">
+            <div class="panel-heading"><div><h2>Regional performance</h2><p>Orders, customers, and gross revenue by region</p></div><i data-lucide="map"></i></div>
+            <div class="table-scroll"><table class="orders-table sortable-table" data-table="regions"><thead><tr><th data-sort-key="region">REGION</th><th data-sort-key="orders" class="align-right">ORDERS</th><th data-sort-key="customers" class="align-right">CUSTOMERS</th><th data-sort-key="revenue" class="align-right">GROSS REVENUE</th></tr></thead><tbody id="region-rows"></tbody></table></div>
+          </article>
+          <article class="panel glass-panel analytics-view-card" data-view="sales overview">
+            <div class="panel-heading"><div><h2>Recent orders</h2><p>Filtered transaction lines aggregated by order</p></div><i data-lucide="receipt-text"></i></div>
+            <div class="table-scroll"><table class="orders-table sortable-table" data-table="orders"><thead><tr><th data-sort-key="order">ORDER</th><th data-sort-key="date">DATE</th><th data-sort-key="status">STATUS</th><th data-sort-key="revenue" class="align-right">GROSS REVENUE</th></tr></thead><tbody id="order-rows"></tbody></table></div>
+          </article>
+        </section>
+      {% else %}
+        <section class="panel glass-panel analytics-empty">
+          <span class="placeholder-icon"><i data-lucide="database"></i></span>
+          <h2>No real dataset connected</h2>
+          <p>Upload a CSV or import the public Olist dataset before viewing business metrics. Synthetic demo data is excluded.</p>
+          <a class="button button-primary" href="{{ url_for('web.data_import') }}"><i data-lucide="file-up"></i> Import a CSV</a>
+        </section>
+      {% endif %}
+    </main>
+  </div>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="{{ url_for('static', filename='js/ui.js') }}" defer></script>
+  {% if selected_dataset %}<script src="{{ url_for('static', filename='js/analytics-dashboard.js') }}" defer></script>{% endif %}
+</body>
+</html>
