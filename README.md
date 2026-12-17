@@ -1,6 +1,6 @@
 # DataVista
 
-**Tenant-aware e-commerce analytics, reporting, and decision-support prototype**
+**AI-Powered E-Commerce Analytics and Business Intelligence Platform**
 
 DataVista is a Flask application for importing transaction data and exploring
 sales, customers, products, financial estimates, forecasts, churn-risk
