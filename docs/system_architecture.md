@@ -68,7 +68,8 @@ sent to that provider.
 | `datavista/reporting.py` | CSV, PDF, and Excel report generation. |
 | `datavista/ml_analytics.py` | Customer segments, churn proxy, and forecast calculations. |
 | `datavista/intelligence.py` | Rule-based and optional provider-assisted plan generation, plan validation, analytics answers, and supported forecast/churn summaries. |
-| `datavista/database.py`, `datavista/schema_migrations.py` | Table creation, compatibility steps, SQLite tenant migrations, and integrity checks. |
+| `datavista/database.py`, `datavista/schema_migrations.py` | SQLite table creation, compatibility steps, tenant migrations, and integrity checks. |
+| `migrations/` | PostgreSQL-only Alembic baseline for new empty schemas; no data transfer. |
 | `scripts/db_backup.py` | Verified SQLite backup, restore, isolated restore-drill, and explicit pruning commands. |
 
 ## Trust boundaries and security controls
@@ -80,8 +81,10 @@ sent to that provider.
 - CSRF protection applies to browser state-changing requests.
 - AI output is data, not an instruction to execute. The plan validator
   allowlists metrics, groupings, filters, and limits.
-- SQLite is the only supported application database at present. The migration
-  and built-in backup code reject non-SQLite dialects.
+- SQLite is the development default and retains its migration and backup tools.
+  PostgreSQL uses Psycopg 3 and an Alembic baseline for new empty schemas;
+  SQLite-to-PostgreSQL data transfer and PostgreSQL backup automation remain
+  unimplemented.
 - Browser assets can use third-party CDNs. Their availability and supply-chain
   configuration are external dependencies.
 

@@ -6,18 +6,19 @@ for validation.
 
 ## Current support boundary
 
-- The application factory reads `DATABASE_URL`, but the current tenant schema
-  migration explicitly supports SQLite only and raises before applying on any
-  other dialect (`datavista/schema_migrations.py`, `upgrade_tenant_schema`).
-- `PyMySQL` is installed, but this alone does not make the application,
-  migrations, or backup/restore path MySQL-supported. Do not deploy the current
-  application against MySQL.
-- SQLite is the only database configuration supported by the current
-  initialization, migration, and built-in backup tooling. It is appropriate only
-  for a single-host, modest-write workload that has been load-tested for the
-  expected concurrency and data volume. SQLite write contention and local-disk
-  availability are operational constraints; automated tests do not establish
-  capacity.
+- SQLite remains the default and uses the existing SQLite initializer,
+  tenant migration, and built-in backup tooling.
+- PostgreSQL uses Psycopg 3 and Alembic for a new empty schema. The SQLite
+  initializer explicitly refuses PostgreSQL, and the initial Alembic revision
+  does not migrate existing SQLite records.
+- PostgreSQL data transfer, native backup/restore automation, and production
+  workload validation are not implemented. PostgreSQL compatibility support
+  does not certify a deployment or provider.
+- SQLite is appropriate only for a single-host, modest-write workload that has
+  been load-tested for expected concurrency and data volume. SQLite write
+  contention and local-disk availability remain operational constraints;
+  automated tests do not establish capacity.
+- MySQL is not supported.
 - The default development server (`python app.py`) is not a production server.
 - No Dockerfile, Compose file, or Docker ignore file exists. Docker was
   unavailable during this preparation, so no image configuration or build is
@@ -38,6 +39,11 @@ management system. Do not expose Gunicorn directly to the network. Start with a
 single synchronous Gunicorn worker for SQLite, then measure before changing
 worker count or concurrency; no load test has established a safe scale-out
 configuration.
+
+For PostgreSQL, use the pooled runtime URL and reserve the direct
+`DATABASE_URL_UNPOOLED` URL for Alembic and future backup operations. The
+baseline applies only to a new empty database; no data transfer or deployment
+has been performed.
 
 Install dependencies into a release-specific virtual environment and run from
 the application root, which contains `app.py`, `datavista/`, `docs/routes.py`,
@@ -94,16 +100,18 @@ for the complete list. In production:
 2. Provide a generated, high-entropy `SECRET_KEY` of at least 64 non-whitespace
    characters with sufficient character variety. Production refuses an absent
    or weak key.
-3. Set `DATABASE_URL` to a protected SQLite file on persistent local storage,
-   for example `sqlite:////var/lib/datavista/datavista.db`. Create the parent
-   directory with ownership and permissions restricted to the service account.
+3. Set `DATABASE_URL` to the chosen supported database. For SQLite, use a
+   protected file on persistent local storage, for example
+   `sqlite:////var/lib/datavista/datavista.db`. For PostgreSQL, use the pooled
+   Psycopg 3 URL and set `DATABASE_URL_UNPOOLED` separately for Alembic. Create
+   the SQLite parent directory with ownership and permissions restricted to
+   the service account.
 4. Keep `FLASK_DEBUG=false`, `SEED_DEMO_DATA=false`, and do not enable automatic
    initialization. Production mode forces debug off, demo seeding off, secure
    cookies on, and automatic DB initialization off even if those values are
    overridden.
-5. Keep `.env` out of source control. `.gitignore` excludes it, but this
-   workspace is not a Git repository, so tracked-file history and secret
-   scanning could not be verified.
+5. Keep `.env` out of source control. `.gitignore` excludes it; verify the
+   release contents and secret scanning independently before publication.
 
 The supplied `.env.example` is for local development (`DATAVISTA_ENV=development`,
 `SESSION_COOKIE_SECURE=false`) and is not a production environment file. Do not
@@ -130,9 +138,10 @@ SQLite database, or an approved SQLite schema upgrade:
 
 Do not run schema initialization concurrently with web workers or scheduled
 jobs. Test every migration against a disposable copy before a production
-upgrade. MySQL initialization is currently unsupported; do not use the example
-MySQL URL until non-SQLite migrations and recovery procedures have been
-implemented and tested.
+upgrade. For PostgreSQL, set `DATABASE_URL_UNPOOLED` and run `alembic upgrade
+head` as a separate step; never run `scripts.init_db` against PostgreSQL. The
+Alembic baseline creates an empty schema only. PostgreSQL data migration and
+recovery procedures remain unimplemented and require separate validation.
 
 ## Security and application operations
 

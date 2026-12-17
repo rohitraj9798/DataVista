@@ -3,11 +3,11 @@
 ## Scope and approval
 
 P0.4 provides SQLite backup, verification, retention and isolated restore-drill
-tools. The current DataVista application migration and backup path supports
-SQLite only; MySQL is not a supported application database. MySQL-native
-recovery procedures and external object-storage providers are outside this
-implementation and remain unconfigured. RPO and RTO targets below are
-recommendations that require an operations-owner approval.
+tools. PostgreSQL support now includes Psycopg 3 configuration and an Alembic
+initial schema, but PostgreSQL backup/restore automation and a restore drill
+are not implemented. MySQL is not supported. External object-storage providers
+remain unconfigured. RPO and RTO targets below are recommendations that require
+an operations-owner approval.
 
 ## Initial recovery objectives
 
@@ -69,6 +69,16 @@ The CLI logs a SHA-256 digest on successful creation and restoration. The digest
 is not an encryption mechanism. Store the digest only as a transfer and corruption
 check.
 
+## PostgreSQL recovery status
+
+The SQLite backup CLI must not be used with PostgreSQL. Before a PostgreSQL
+deployment, the operations owner must approve a native backup/restore procedure
+using a direct connection, secure credential handling, encrypted off-site
+storage, retention, integrity verification, and a restore drill into a
+disposable empty database. Keep the PostgreSQL direct URL out of application
+request configuration. No PostgreSQL backup or restore command is currently
+provided or validated by DataVista.
+
 ## Storage, access and encryption
 
 - Keep backups outside `instance/`, runtime storage and public/static paths.
@@ -112,11 +122,16 @@ python -m scripts.db_backup restore \
   --confirm
 ```
 
-5. Run the initialization/migration command for the deployed application:
+5. For SQLite only, run the initialization/migration command for the deployed
+   application:
 
 ```bash
 python -m scripts.init_db --no-demo
 ```
+
+For PostgreSQL, restore only into a separately verified disposable target using
+the future approved native procedure. Do not run `scripts.init_db` or the
+SQLite restore CLI against PostgreSQL.
 
 6. Re-run tenant diagnostics, `integrity_check`, `foreign_key_check`, login,
    authentication/rate-limit, analytics/reporting and health checks.

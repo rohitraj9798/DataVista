@@ -2,13 +2,27 @@
 
 ## Database configuration
 
-`datavista.create_app()` configures Flask-SQLAlchemy from `DATABASE_URL`. The supported application database is SQLite, defaulting to `instance/datavista.db`. The PyMySQL driver and SQLAlchemy can parse a MySQL URL such as:
+`datavista.create_app()` configures Flask-SQLAlchemy from `DATABASE_URL`.
+SQLite is the development default (`instance/datavista.db`) and keeps its
+existing initializer, tenant migration, and backup/restore tools. PostgreSQL
+uses Psycopg 3 and a small SQLAlchemy connection pool. A plain `postgresql://`
+or legacy `postgres://` URL is normalized to the Psycopg 3 driver; explicit
+PostgreSQL URLs must use `postgresql+psycopg://`.
 
-```text
-mysql+pymysql://USER:PASSWORD@HOST/DATABASE
-```
+Alembic is the PostgreSQL-only schema migration framework. It creates the
+current schema in an empty PostgreSQL database; the existing SQLite migration
+is never used as a PostgreSQL migration. The PostgreSQL initial revision does
+not transfer data and deliberately refuses downgrade to avoid dropping tables.
+The built-in backup and integrity utilities remain SQLite-only.
 
-This URL is not currently a supported application configuration: the versioned tenant migration explicitly rejects non-SQLite dialects, and built-in backup/restore is SQLite-only. Do not use MySQL for initialization or deployment until both paths have been implemented and tested. Supply SQLite paths through the process environment or an untracked `.env` file. SQLite foreign-key enforcement is enabled when the application connects. See [production deployment](./production_deployment.md) for workload and operational limitations.
+Set the runtime `DATABASE_URL` from the process environment or a secret
+manager. For Alembic, provide `DATABASE_URL_UNPOOLED` as a direct PostgreSQL
+URL; the migration environment rejects non-PostgreSQL URLs and does not load
+`.env`. The application uses a one-connection, health-checked pool with no
+overflow for PostgreSQL serverless instances. SQLite paths remain configurable
+through `DATABASE_URL`, and SQLite foreign-key enforcement remains enabled.
+MySQL is not supported. See [production deployment](./production_deployment.md)
+for workload and operational limitations.
 
 ## Entities and relationships
 
@@ -200,15 +214,20 @@ erDiagram
     }
 ```
 
-New registrations create an isolated company, a `business_owner`, and a free trial. Admins can manage company roles; owners/admins can create invites. The versioned migration records changes in `schema_migrations` and assigns existing rows to `legacy-workspace`. See [SaaS operations and deployment](./saas_operations.md) before upgrading or restoring a production database. Olist source rows represent one product line each, so imported quantity is `1`.
+New registrations create an isolated company, a `business_owner`, and a free trial. Admins can manage company roles; owners/admins can create invites. The SQLite tenant migration records changes in `schema_migrations` and assigns existing rows to `legacy-workspace`; PostgreSQL uses Alembic's `alembic_version` table for its empty-schema baseline. See [SaaS operations and deployment](./saas_operations.md) before upgrading or restoring a production database. Olist source rows represent one product line each, so imported quantity is `1`.
 
 ## CSV import and analytics
 
 The authenticated `/data-import` page previews and profiles sales CSV or `.xlsx` files before import. Required fields are `order_id`, `order_date`, `quantity`, `unit_price`, and either `product_id` or `product_name`; optional fields include customer, category, region, city, state, status, payment type, unit cost, discount amount, and shipping fee. Discount and shipping inputs are transaction-line totals. Data is normalized in memory, invalid required rows and exact duplicates are removed, and outliers are detected with the IQR rule but retained. The quality score is based on the proportion of invalid and duplicate rows removed. Uploads are limited to 10 MB, 100,000 rows, and 50 MB uncompressed workbook size; uploaded files are not retained.
 
-The `/insights` page computes exploratory, sales, customer-retention, product-ranking, and regional summaries from the selected CSV import. The six interactive `/analytics` views operate on either normalized Olist records or one isolated CSV import; date, category, region, and payment filters affect metrics, charts, tables, and CSV export. The Executive Overview separately reports net sales and estimated profit only when discount amounts and unit costs are complete for all eligible rows; it excludes canceled/returned sales and reports shipping separately. See [business_queries.sql](./business_queries.sql) for 30 read-only normalized-schema business queries. The query examples use CTEs and window functions and target SQLite 3.25+; some SQL may be adaptable to MySQL 8+, but that does not make MySQL a supported DataVista application database.
+The `/insights` page computes exploratory, sales, customer-retention, product-ranking, and regional summaries from the selected CSV import. The six interactive `/analytics` views operate on either normalized Olist records or one isolated CSV import; date, category, region, and payment filters affect metrics, charts, tables, and CSV export. The Executive Overview separately reports net sales and estimated profit only when discount amounts and unit costs are complete for all eligible rows; it excludes canceled/returned sales and reports shipping separately. See [business_queries.sql](./business_queries.sql) for 30 read-only normalized-schema business queries targeting PostgreSQL and SQLite 3.25+.
 
 The authenticated `/reports` workspace builds summary, monthly, weekly, customer, product, and geography reports from the same selected non-synthetic database records. CSV and PDF exports are available through `/api/reports/export.csv` and `/api/reports/export.pdf`. For Power BI connection queries and the suggested semantic model, see the [Power BI integration guide](./power_bi_integration.md).
+
+The standalone queries in `business_queries.sql` are global examples and do not
+include tenant filters. They are not executed by the application; do not expose
+them through tenant-facing routes without company scoping or PostgreSQL
+row-level security.
 
 ## Olist import
 
@@ -254,6 +273,52 @@ python -m scripts.init_db
 Initialization creates missing tables, applies compatibility changes, and applies the versioned SaaS tenant migration. Startup demo seeding is controlled by `SEED_DEMO_DATA`; set it to `true` to insert deterministic synthetic sample records only when the database is empty. The sample source is recorded as synthetic under a separate demo workspace. The supplied `.env.example` sets `SEED_DEMO_DATA=false`. Use `python -m scripts.init_db --no-demo` to initialize schema only.
 
 The Phase 0 `user` table is retained; existing accounts are copied into `users` during initialization and old roles are migrated. Existing users and business rows are assigned to `legacy-workspace`, not exposed to newly registered companies. See [SaaS operations and deployment](./saas_operations.md) for migration, backup/restore, scheduled report, and billing provider limitations.
+
+## PostgreSQL setup and migrations
+
+Use PostgreSQL only for a new empty database until a separately reviewed
+SQLite-to-PostgreSQL data-transfer procedure exists. Configure:
+
+- `DATABASE_URL`: application runtime URL. For Neon, use the pooled endpoint;
+  the SQLAlchemy URL should use `postgresql+psycopg://`.
+- `DATABASE_URL_UNPOOLED`: direct endpoint used only by Alembic migrations and
+  future PostgreSQL backup/restore operations.
+- `SECRET_KEY`: generated and stored in the deployment secret manager.
+- `DATAVISTA_ENV=production`, `FLASK_DEBUG=false`, and
+  `SEED_DEMO_DATA=false` for production.
+
+Install the hash-locked dependencies, then run `alembic upgrade head` as a
+separate release step against the intended empty PostgreSQL database. Do not
+run `python -m scripts.init_db` against PostgreSQL: that initializer is
+SQLite-only and now refuses non-SQLite databases before creating tables.
+Alembic never reads `.env`; set `DATABASE_URL_UNPOOLED` explicitly. The initial
+revision creates the 17 ORM tables, their indexes, foreign keys, unique
+constraints, and checks. It creates schema only, not rows. Its downgrade is
+disabled; recover from a verified backup rather than dropping the schema.
+
+The application stores datetimes as naive UTC, preserving the existing SQLite
+behavior. `UTCDateTime` converts timezone-aware values to UTC before removing
+the timezone for storage; reads remain naive UTC. JSON columns use SQLAlchemy's
+portable JSON type. PostgreSQL integer primary keys use database-generated
+sequences. If a future data transfer inserts explicit IDs, synchronize each
+sequence to its table's maximum ID before allowing normal inserts.
+
+Safe SQLite-to-PostgreSQL migration requires a separately approved procedure:
+
+1. Keep the original SQLite database unchanged and make a verified backup.
+2. Create an isolated empty PostgreSQL test database; apply Alembic there.
+3. Implement and review a transaction-based transfer script that preserves
+   company IDs and relationships without weakening tenant constraints.
+4. Transfer only an approved copy; normalize timestamps to UTC and preserve
+   JSON values, then reset all affected identity sequences.
+5. Compare per-table counts, foreign-key and tenant ownership checks, and
+   representative synthetic analytics before considering cutover.
+6. Back up PostgreSQL, freeze SQLite writes, obtain explicit cutover approval,
+   and retain the original SQLite copy for rollback. Reconcile any PostgreSQL
+   writes before switching back.
+
+No SQLite-to-PostgreSQL transfer script or PostgreSQL backup utility is
+currently provided. Do not use real customer data in compatibility tests.
 
 ## Inspect the database
 

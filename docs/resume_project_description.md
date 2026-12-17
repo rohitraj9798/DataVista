@@ -61,8 +61,9 @@ I also implemented forecasting and a 90-day inactivity-proxy churn model with
 chronological evaluation and data eligibility checks. The BI assistant can
 optionally call an OpenAI-compatible provider for a constrained JSON plan, but
 it never executes generated SQL and has a rule-based fallback. The application
-currently supports SQLite only. Tests and documentation exist, but no live
-deployment or production workload validation is claimed.
+supports SQLite for development and PostgreSQL through Psycopg 3/Alembic for
+new empty schemas. Existing SQLite data migration and live deployment are not
+implemented, and no production workload validation is claimed.
 
 ## Technical interview questions and answers
 

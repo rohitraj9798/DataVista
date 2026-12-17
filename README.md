@@ -48,8 +48,8 @@ and limitations.
 ## Technology
 
 - **Backend:** Python, Flask, Flask-SQLAlchemy / SQLAlchemy, Flask-WTF.
-- **Database:** SQLite for the currently supported application initialization,
-  tenant migrations, and built-in backup/restore.
+- **Database:** SQLite for local development and existing SQLite migrations;
+  PostgreSQL through Psycopg 3 and Alembic for new PostgreSQL schemas.
 - **Analytics and ML:** pandas, NumPy, scikit-learn.
 - **Exports:** openpyxl for XLSX, ReportLab for PDF, CSV via Python/pandas.
 - **Frontend:** Jinja templates, HTML, CSS, and vanilla JavaScript; Chart.js,
@@ -57,9 +57,11 @@ and limitations.
 - **WSGI option:** Gunicorn is declared in `requirements.txt`; it is not
   installed in every development environment.
 
-**SQLite is the only currently supported application database** for
-initialization, tenant migrations, and built-in backup/restore. MySQL is not
-supported.
+SQLite remains the default for development and keeps its existing initializer,
+migrations, and backup tools. PostgreSQL uses Psycopg 3 and the new Alembic
+baseline for an empty PostgreSQL database. The SQLite initializer and backup
+tools do not operate on PostgreSQL, and no SQLite-to-PostgreSQL data migration
+or production deployment is included.
 
 ## Architecture
 
@@ -69,7 +71,7 @@ flowchart LR
     F --> A[Authentication, roles, CSRF]
     A --> T[Tenant-scoped ORM and ownership checks]
     T --> S[Analytics, reporting, ML, and AI planning]
-    S --> D[(SQLite database)]
+    S --> D[(SQLite or PostgreSQL)]
     S -. optional question and fixed schema only .-> L[Configured HTTPS LLM provider]
     L -. validated structured plan .-> S
 ```
@@ -141,6 +143,28 @@ Open `http://127.0.0.1:5000`. The basic health endpoint is
 dataset from the application. Uploaded source files are processed in memory
 and are not retained.
 
+### Optional PostgreSQL setup
+
+For a new, empty PostgreSQL database, set `DATABASE_URL` to a
+`postgresql+psycopg://` SQLAlchemy URL using your local secret manager or
+environment. PostgreSQL URLs without an explicit driver are normalized to
+Psycopg 3. Set `DATABASE_URL_UNPOOLED` to a separate direct PostgreSQL URL for
+Alembic; the migration command refuses SQLite and does not load `.env` files.
+The application uses a one-connection pool by default for PostgreSQL.
+
+```bash
+alembic upgrade head
+python app.py
+```
+
+The initial Alembic revision creates an empty schema only. It does not import
+SQLite records. Its downgrade is intentionally disabled to prevent accidental
+table/data removal. Before migrating existing records, prepare a verified
+database copy, use an approved data-transfer procedure, preserve tenant IDs,
+reset PostgreSQL sequences after explicit-ID inserts, and verify counts,
+constraints, tenant ownership, and application behavior. No such transfer
+script or production PostgreSQL backup utility is included.
+
 ### Optional synthetic demo data
 
 Demo seeding is disabled by default. To explicitly seed the configured empty
@@ -166,17 +190,20 @@ provider privacy and data-processing terms before enabling it. See
 Activate the virtual environment and run:
 
 ```bash
-DATAVISTA_ENV=test DATABASE_URL=sqlite:// SEED_DEMO_DATA=false FLASK_DEBUG=false python -m pytest -q
+PYTHON_DOTENV_DISABLED=1 DATAVISTA_ENV=test DATABASE_URL=sqlite:// SEED_DEMO_DATA=false FLASK_DEBUG=false python -m pytest -q
 ```
 
 The explicit test environment keeps the app-level test client on in-memory
 SQLite rather than the local development database. The test suite also uses
 isolated fixtures and temporary databases. The latest verified full suite
-passed **123 tests** using the locked dependencies. GitHub Actions installs
+passed **129 tests**; three PostgreSQL integration tests were skipped because
+no local PostgreSQL test database was configured. GitHub Actions installs
 from the hash-verified lock and runs this test command on every push and pull
 request using Python 3.13 and Ubuntu; see the
 [workflow](.github/workflows/tests.yml). Passing tests do not constitute
-production validation. See the [P2.6 final acceptance
+production validation. CI also prepares an ephemeral PostgreSQL service,
+applies the initial Alembic schema, and runs the PostgreSQL integration tests
+against that disposable database. See the [P2.6 final acceptance
 report](P2_6_FINAL_ACCEPTANCE_REPORT.md) and the
 [testing strategy](docs/testing_strategy.md).
 
@@ -192,6 +219,9 @@ report](P2_6_FINAL_ACCEPTANCE_REPORT.md) and the
   model-generated SQL is not executed.
 - SQLite backups verify integrity and foreign keys, but the application does
   not encrypt backups or replicate them off-site.
+- PostgreSQL support covers Psycopg 3 configuration and an initial empty-schema
+  migration; migration of existing SQLite rows, PostgreSQL backup/restore, and
+  production workload validation remain unimplemented.
 
 Review the [database design](docs/database_design.md), [API documentation](docs/api_documentation.md),
 and [security audit](P2_3_SECURITY_AUDIT.md) before adapting the application.
@@ -199,8 +229,9 @@ Security and operational gaps are listed in the [readiness checklist](docs/produ
 
 ## Known limitations
 
-- SQLite is the only supported application database today. MySQL migration,
-  native MySQL deployment, and MySQL backup support are not implemented.
+- SQLite and PostgreSQL are supported application database backends. MySQL is
+  not supported. PostgreSQL data migration, backup/restore automation, and
+  production deployment validation remain unimplemented.
 - SQLite capacity, write contention, and multi-worker behavior have not been
   load-tested against a target workload.
 - No production or staging deployment, Docker image, hosting provider, managed
@@ -216,8 +247,8 @@ Security and operational gaps are listed in the [readiness checklist](docs/produ
 
 ## Future improvements
 
-- Implement and validate a non-SQLite migration and recovery path before
-  supporting another database.
+- Implement and validate SQLite-to-PostgreSQL data transfer and PostgreSQL
+  recovery tooling before migrating existing records.
 - Validate workload limits, backup recovery, proxy settings, and monitoring in
   an isolated staging deployment.
 - Add a supported container build only after its runtime and persistence

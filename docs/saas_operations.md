@@ -45,7 +45,12 @@ Set `DATAVISTA_ENV=production` and supply `SECRET_KEY` through the deployment se
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Do not store the generated value in source control or a committed `.env` file. Configure `DATABASE_URL` for the supported SQLite application database and ensure the service account has only the required database and filesystem permissions. Although the PyMySQL driver is installed, the tenant migration rejects non-SQLite dialects and the backup tool is SQLite-only; MySQL is not currently supported for application deployment.
+Do not store the generated value in source control or a committed `.env` file.
+Configure `DATABASE_URL` for SQLite or PostgreSQL and ensure the service
+account has only the required database and filesystem permissions. PostgreSQL
+uses Psycopg 3 and Alembic for a new empty schema; the SQLite tenant migration
+and backup tool remain SQLite-only. No SQLite data-transfer or PostgreSQL
+backup/restore automation is included. MySQL is not supported.
 
 For deployments behind a reverse proxy, configure `PROXY_FIX_X_FOR`, `PROXY_FIX_X_PROTO`, `PROXY_FIX_X_HOST`, and `PROXY_FIX_X_PORT` to the exact number of trusted proxy hops for each header. Leave unused counts at `0`. Only enable these settings when the proxy removes client-supplied forwarded headers and writes its own values; do not expose the Gunicorn listener directly to untrusted clients when trusting forwarded headers.
 
@@ -117,7 +122,10 @@ python -m scripts.db_backup restore /secure/backups/datavista-YYYY-MM-DD.sqlite 
 python -m scripts.init_db --no-demo
 ```
 
-Test restore procedures regularly against an isolated copy. The built-in utility is SQLite-only. MySQL application deployment is not currently supported because the tenant migration rejects non-SQLite dialects; native MySQL backup alone is not sufficient to make it supported.
+Test restore procedures regularly against an isolated copy. The built-in
+utility is SQLite-only. PostgreSQL uses Alembic for empty-schema creation, but
+native PostgreSQL backup/restore is not provided. MySQL is not a supported
+application database.
 
 For the full backup schedule, retention, RPO/RTO, encryption, off-site storage,
 logging and restore-drill policy, see [Disaster recovery](./disaster_recovery.md).
@@ -128,4 +136,7 @@ logging and restore-drill policy, see [Disaster recovery](./disaster_recovery.md
 - Invitations support secure token acceptance, but sending email is not configured.
 - The operations dashboard is company-admin scoped; it is not a platform-wide superadmin console.
 - Scheduled reports persist report snapshots; delivery by email or external notification is not configured.
-- SQLite migration and backup/restore paths are covered by automated tests. MySQL is not currently supported by the application migration path and must not be used until migration and recovery support are implemented and validated.
+- SQLite migration and backup/restore paths are covered by automated tests.
+  PostgreSQL has an Alembic initial schema and optional local integration tests,
+  but SQLite data transfer, PostgreSQL backup/restore, and production validation
+  remain outstanding. MySQL is not supported.

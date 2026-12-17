@@ -11,7 +11,8 @@ production configuration.
 |---|---|---|
 | `DATAVISTA_ENV` | `production` | Enables production startup validation and forced safe settings. |
 | `SECRET_KEY` | Required; high entropy, at least 64 non-whitespace characters and sufficient character variety | Signs sessions and protects rate-limit digests. Production startup rejects missing or weak values. Generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and store it in a secret manager. |
-| `DATABASE_URL` | Default `sqlite:///datavista.db`; set explicitly for staging/production | SQLAlchemy database URL. The relative SQLite URL resolves under Flask's `instance/` directory. Current schema migration and backup support is SQLite-only; MySQL is not currently supported for application initialization. |
+| `DATABASE_URL` | Default `sqlite:///datavista.db`; set explicitly for staging/production | Application SQLAlchemy URL. SQLite URLs retain the current behavior. PostgreSQL URLs use Psycopg 3; use the Neon pooled endpoint for runtime connections. |
+| `DATABASE_URL_UNPOOLED` | Required when running Alembic against PostgreSQL | Direct PostgreSQL URL for schema migrations and future native backup operations. Alembic refuses SQLite and does not read `.env`. Do not use this direct URL for serverless request traffic. |
 | `SEED_DEMO_DATA` | `false` | Synthetic rows are disabled in production regardless of overrides. Keep disabled. |
 | `FLASK_DEBUG` | `false` | Development debug toggle. Production forces debug off. |
 | `SESSION_COOKIE_SECURE` | `true` in production | Production forces secure cookies. The example's `false` value is only for local HTTP development. `HttpOnly`, `SameSite=Lax`, and eight-hour session lifetime are configured by the app. |
@@ -26,6 +27,13 @@ DATABASE_URL=sqlite:////var/lib/datavista/datavista.db
 Ensure the directory exists, is persistent, and is writable only by the
 application service account. Do not point production at a developer database or
 a path under a public/static directory.
+
+For PostgreSQL, install the hash-locked dependencies and set `DATABASE_URL` to
+the pooled `postgresql+psycopg://` endpoint. Set `DATABASE_URL_UNPOOLED` only
+in the controlled migration/backup environment and run Alembic as a separate
+release step. The initial migration creates an empty schema; it does not copy
+SQLite records. These instructions do not execute migrations or deploy the
+application.
 
 ## Proxy trust
 

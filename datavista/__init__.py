@@ -12,6 +12,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .extensions import csrf, db
+from .database_config import engine_options_for_database, normalize_database_url
 
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -162,6 +163,13 @@ def create_app(test_config=None):
             AUTO_INIT_DB=False,
             DEBUG=False,
         )
+
+    database_uri = normalize_database_url(app.config["SQLALCHEMY_DATABASE_URI"])
+    app.config["SQLALCHEMY_DATABASE_URI"] = database_uri
+    engine_options = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {}))
+    for key, value in engine_options_for_database(database_uri).items():
+        engine_options.setdefault(key, value)
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
 
     if any(app.config[name] for name in _PROXY_HOP_SETTINGS):
         app.wsgi_app = ProxyFix(

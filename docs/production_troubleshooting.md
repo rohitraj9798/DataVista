@@ -44,9 +44,12 @@ copy. Run `python -m scripts.tenant_integrity` against the intended database
 before choosing a recovery action. Do not manually assign tenant ownership to
 make initialization pass.
 
-The current tenant schema migration supports SQLite only. If startup reports
-that a non-SQLite migration is unsupported, stop: MySQL is not currently an
-operationally supported application database.
+The existing tenant migration and `scripts.init_db` support SQLite only. If
+`initialize_database()` reports that it is SQLite-only, do not retry it against
+PostgreSQL. For a new empty PostgreSQL database, set the direct
+`DATABASE_URL_UNPOOLED` value and use `alembic upgrade head`. The initial
+revision creates schema only; it does not migrate SQLite data. MySQL is not
+supported.
 
 ## Proxy, cookies, and CSRF
 
@@ -102,6 +105,7 @@ confirmation after validating the recovery plan. Run `python -m scripts.init_db
 smoke tests before restarting workers. Never use a restore drill on the live
 database path.
 
-The built-in tool supports SQLite only. Follow a separately tested native
-procedure for any other database; the current application migration does not
-support MySQL.
+The built-in backup/restore tool supports SQLite only. PostgreSQL requires a
+separately approved native backup and restore procedure; no such utility is
+included or production-validated. Do not use SQLite restore commands against
+PostgreSQL.
