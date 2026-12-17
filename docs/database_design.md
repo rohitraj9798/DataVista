@@ -2,17 +2,25 @@
 
 ## Supported database
 
-DataVista currently supports SQLite for initialization, tenant migrations,
-foreign-key enforcement, and built-in backup/restore. `DATABASE_URL` is
-configurable, but the schema migration explicitly rejects non-SQLite dialects;
-the presence of the PyMySQL package does not mean MySQL is supported.
+DataVista supports SQLite and PostgreSQL. SQLite remains the default for
+development and uses the existing initializer, tenant migrations,
+foreign-key enforcement, and built-in backup/restore. PostgreSQL uses Psycopg 3
+and an Alembic baseline for new empty databases; SQLite migration and backup
+code is not used for PostgreSQL. MySQL is not supported.
+
+The PostgreSQL baseline preserves the current ORM table, index, unique,
+foreign-key, and check-constraint definitions. It does not migrate SQLite
+records, and its initial downgrade is disabled to prevent accidental table
+removal. See [database configuration and safe migration
+steps](./database.md#postgresql-setup-and-migrations).
 
 ## Entity catalog
 
-The following entities are defined in `datavista/models.py`. The
-`schema_migrations` table is maintained by migration code rather than an ORM
-model. Fields shown are the principal identifiers and business data; consult
-the models for exact nullability, indexes, and constraints.
+The following entities are defined in `datavista/models.py`. SQLite maintains
+its `schema_migrations` table and PostgreSQL uses Alembic's `alembic_version`
+table; neither is an ORM model. Fields shown are the principal identifiers
+and business data; consult the models for exact nullability, indexes, and
+constraints.
 
 | Table | Ownership | Principal data and purpose |
 |---|---|---|
@@ -34,10 +42,10 @@ the models for exact nullability, indexes, and constraints.
 | `error_events` | `company_id` | Optional actor, trace ID, route, error type, occurrence time. |
 | `auth_rate_limits` | Global operational state | Opaque key hash, attempt window, blocked-until and expiry timestamps. |
 
-The migration may preserve a legacy singular `user` table in an older database
-for compatibility. It is not the current ORM user model. Do not assume that a
-local database contains only the tables listed above; inspect a disposable copy
-before applying changes.
+The SQLite migration may preserve a legacy singular `user` table in an older
+database for compatibility. It is not the current ORM user model. Do not assume
+that a local database contains only the tables listed above; inspect a
+disposable copy before applying changes.
 
 ## Relationships and tenant integrity
 
@@ -111,8 +119,13 @@ Synthetic data is opt-in:
 python -m scripts.init_db --seed-demo
 ```
 
-The versioned migration system is SQLite-specific. For operational instructions
-and a pre-upgrade backup recommendation, see [production deployment](production_deployment.md).
+The existing initializer and tenant migration system are SQLite-specific. For
+a new empty PostgreSQL database, set `DATABASE_URL_UNPOOLED` to a direct
+PostgreSQL URL and run `alembic upgrade head` as a separate migration step;
+never run `scripts.init_db` against PostgreSQL. Alembic does not migrate
+existing SQLite rows. See [database configuration and safe migration
+steps](database.md#postgresql-setup-and-migrations) and
+[production deployment](production_deployment.md).
 
 ## Backup, restore, and recovery
 

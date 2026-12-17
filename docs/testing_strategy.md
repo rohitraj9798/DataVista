@@ -11,7 +11,7 @@ developer, staging, or production database.
 | Application configuration | Production secret validation, debug/demo defaults, cookie/CSRF settings, and safe error behavior. |
 | Authentication | Registration/login/logout, roles, invitations, rate limits, and CSRF behavior. |
 | Tenant isolation | Two-company fixtures verify read/write separation, tenant-owned dataset selection, and relationship boundaries. |
-| Database integrity | SQLite foreign-key enforcement, migrations, constraints, orphan/cross-tenant preflight, and backup integrity checks. |
+| Database integrity | SQLite foreign-key enforcement and migrations; PostgreSQL model DDL, UTC/JSON behavior, tenant constraints, query portability, and rate-limit concurrency. |
 | Imports | Valid and invalid CSV/XLSX input, required fields, limits, normalization, transaction rollback, and authenticated-company ownership. |
 | Analytics and finances | Dashboard data and independent fixture calculations, including missing costs/discounts and unavailable values. |
 | Exports | Tenant-scoped report generation, file content, worksheet structure, and formula-injection handling where applicable. |
@@ -27,14 +27,33 @@ From the project root:
 python3 -m venv venv
 source venv/bin/activate
 python -m pip install -r requirements.txt
-python -m pytest -q
+PYTHON_DOTENV_DISABLED=1 python -m pytest -q
 ```
 
 For repeat validation in an already prepared environment:
 
 ```bash
-venv/bin/python -m pytest -q
+PYTHON_DOTENV_DISABLED=1 venv/bin/python -m pytest -q
 ```
+
+The normal suite uses in-memory SQLite or temporary SQLite files. Set
+`PYTHON_DOTENV_DISABLED=1` when running tests to ensure dotenv files are not
+loaded. PostgreSQL unit checks compile the ORM schema without connecting to a
+database. Optional PostgreSQL integration tests require an empty, local,
+disposable database whose name ends in `_test`, configured through
+`DATAVISTA_TEST_POSTGRES_URL`. They fail closed for remote hosts and do not
+create or drop tables. Set `DATABASE_URL_UNPOOLED` to that same local test URL
+and apply `alembic upgrade head` separately before running:
+
+```bash
+PYTHON_DOTENV_DISABLED=1 python -m pytest -m postgresql -q
+```
+
+The PostgreSQL integration tests run synthetic writes in a transaction and
+roll them back; the rate-limit test removes its uniquely keyed synthetic row.
+The query portability test reads from the empty test schema only.
+GitHub Actions provisions a disposable PostgreSQL service, applies the Alembic
+baseline, and runs these integration tests alongside the SQLite suite.
 
 Do not use `pytest --ignore`, `--continue-on-collection-errors`, or other
 options that hide failures. A test is not a pass unless the command completes

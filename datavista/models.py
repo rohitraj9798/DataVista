@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_
 from sqlalchemy.orm import foreign
 
+from .database_types import UTCDateTime
 from .extensions import db
 
 
@@ -16,7 +17,7 @@ class Company(db.Model):
     slug = db.Column(db.String(140), nullable=False, unique=True, index=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     users = db.relationship("User", back_populates="company")
 
@@ -52,7 +53,7 @@ class User(db.Model):
     )
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     company = db.relationship("Company", back_populates="users")
 
@@ -139,11 +140,11 @@ class Order(TenantScopedMixin, db.Model):
     customer_id = db.Column(db.Integer, nullable=False, index=True)
     order_date = db.Column(db.Date, index=True)
     status = db.Column(db.String(40))
-    purchase_timestamp = db.Column(db.DateTime)
-    approved_at = db.Column(db.DateTime)
-    shipped_at = db.Column(db.DateTime)
-    delivered_at = db.Column(db.DateTime)
-    estimated_delivery_at = db.Column(db.DateTime)
+    purchase_timestamp = db.Column(UTCDateTime())
+    approved_at = db.Column(UTCDateTime())
+    shipped_at = db.Column(UTCDateTime())
+    delivered_at = db.Column(UTCDateTime())
+    estimated_delivery_at = db.Column(UTCDateTime())
     customer = db.relationship(
         "Customer",
         back_populates="orders",
@@ -256,8 +257,8 @@ class Review(TenantScopedMixin, db.Model):
     score = db.Column(db.Integer)
     title = db.Column(db.Text)
     message = db.Column(db.Text)
-    created_at = db.Column(db.DateTime)
-    answered_at = db.Column(db.DateTime)
+    created_at = db.Column(UTCDateTime())
+    answered_at = db.Column(UTCDateTime())
     order = db.relationship("Order", back_populates="reviews")
 
 
@@ -287,7 +288,7 @@ class DatasetImport(TenantScopedMixin, db.Model):
     quality_report = db.Column(db.JSON)
     error_message = db.Column(db.String(500))
     imported_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     sales_rows = db.relationship(
         "ImportedSale", back_populates="dataset_import", cascade="all, delete-orphan"
@@ -357,10 +358,10 @@ class CompanyInvite(TenantScopedMixin, db.Model):
     token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
     invited_by_user_id = db.Column(db.Integer, nullable=False)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
-    expires_at = db.Column(db.DateTime, nullable=False)
-    accepted_at = db.Column(db.DateTime)
+    expires_at = db.Column(UTCDateTime(), nullable=False)
+    accepted_at = db.Column(UTCDateTime())
 
 
 class Subscription(TenantScopedMixin, db.Model):
@@ -381,14 +382,14 @@ class Subscription(TenantScopedMixin, db.Model):
     billing_provider = db.Column(db.String(32))
     provider_customer_id = db.Column(db.String(160), unique=True)
     provider_subscription_id = db.Column(db.String(160), unique=True)
-    current_period_start = db.Column(db.DateTime)
-    current_period_end = db.Column(db.DateTime)
-    trial_ends_at = db.Column(db.DateTime)
+    current_period_start = db.Column(UTCDateTime())
+    current_period_end = db.Column(UTCDateTime())
+    trial_ends_at = db.Column(UTCDateTime())
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     updated_at = db.Column(
-        db.DateTime,
+        UTCDateTime(),
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
@@ -412,7 +413,7 @@ class AuditLog(TenantScopedMixin, db.Model):
     resource_id = db.Column(db.String(160))
     details = db.Column(db.JSON)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
 
 
@@ -444,7 +445,7 @@ class ScheduledReport(TenantScopedMixin, db.Model):
     period_end = db.Column(db.Date, nullable=False)
     report_data = db.Column(db.JSON, nullable=False)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
 
 
@@ -464,7 +465,7 @@ class ErrorEvent(TenantScopedMixin, db.Model):
     route = db.Column(db.String(200), nullable=False)
     error_type = db.Column(db.String(160), nullable=False)
     occurred_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
 
 
@@ -475,6 +476,6 @@ class AuthRateLimit(db.Model):
 
     key_hash = db.Column(db.String(64), primary_key=True)
     attempts = db.Column(db.Integer, nullable=False)
-    window_started_at = db.Column(db.DateTime, nullable=False)
-    blocked_until = db.Column(db.DateTime)
-    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+    window_started_at = db.Column(UTCDateTime(), nullable=False)
+    blocked_until = db.Column(UTCDateTime())
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)

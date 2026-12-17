@@ -121,6 +121,12 @@ def initialize_database(seed_demo=False):
     """Create missing tables, adapt the original Phase 0 schema and seed if asked."""
     from . import models  # noqa: F401
 
+    if db.engine.dialect.name != "sqlite":
+        raise RuntimeError(
+            "initialize_database() is SQLite-only. Use Alembic for PostgreSQL; "
+            "no database changes were applied."
+        )
+
     db.create_all()
     _migrate_existing_schema()
     from .schema_migrations import upgrade_tenant_schema

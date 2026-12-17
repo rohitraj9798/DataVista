@@ -1,6 +1,11 @@
 # Power BI integration guide
 
-This guide describes how to connect Power BI Desktop to a DataVista SQLite database and build a report model. It is an implementation guide only: **no `.pbix` file is included or claimed to exist**. The PyMySQL driver is present, but DataVista's current migration path rejects non-SQLite databases; MySQL is not supported as the application database.
+This guide describes how to connect Power BI Desktop to a DataVista SQLite
+database and build a report model. It is an implementation guide only: **no
+`.pbix` file is included or claimed to exist**. PostgreSQL is supported for the
+application through Psycopg 3 and Alembic, but this SQLite-specific Power BI
+guide does not validate PostgreSQL connector behavior. MySQL is not supported
+as the application database.
 
 ## 1. Choose and secure the data source
 
