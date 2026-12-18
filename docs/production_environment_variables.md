@@ -11,7 +11,7 @@ production configuration.
 |---|---|---|
 | `DATAVISTA_ENV` | `production` | Enables production startup validation and forced safe settings. |
 | `SECRET_KEY` | Required; high entropy, at least 64 non-whitespace characters and sufficient character variety | Signs sessions and protects rate-limit digests. Production startup rejects missing or weak values. Generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and store it in a secret manager. |
-| `DATABASE_URL` | Default `sqlite:///datavista.db`; set explicitly for staging/production | Application SQLAlchemy URL. SQLite URLs retain the current behavior. PostgreSQL URLs use Psycopg 3; use the Neon pooled endpoint for runtime connections. |
+| `DATABASE_URL` | Default `sqlite:///datavista.db` outside Vercel deployments; required explicitly for Vercel Preview and Production | Application SQLAlchemy URL. Local SQLite behavior is unchanged. Vercel deployments require PostgreSQL with Psycopg 3; use the Neon pooled endpoint for runtime connections. |
 | `DATABASE_URL_UNPOOLED` | Required when running Alembic against PostgreSQL | Direct PostgreSQL URL for schema migrations and future native backup operations. Alembic refuses SQLite and does not read `.env`. Do not use this direct URL for serverless request traffic. |
 | `SEED_DEMO_DATA` | `false` | Synthetic rows are disabled in production regardless of overrides. Keep disabled. |
 | `FLASK_DEBUG` | `false` | Development debug toggle. Production forces debug off. |
@@ -34,6 +34,14 @@ in the controlled migration/backup environment and run Alembic as a separate
 release step. The initial migration creates an empty schema; it does not copy
 SQLite records. These instructions do not execute migrations or deploy the
 application.
+
+Vercel supplies `VERCEL_ENV=preview` or `VERCEL_ENV=production` for deployed
+Preview and Production environments. Each environment must have its own
+explicit PostgreSQL `DATABASE_URL`; configure separate Neon databases or
+branches in Vercel's environment settings as appropriate. Startup rejects
+SQLite and does not create the Flask instance directory in the read-only
+application bundle. Local development retains its SQLite default and instance
+directory setup.
 
 ## Proxy trust
 

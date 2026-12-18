@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from flask import Flask, g, jsonify, render_template, request
 from flask_wtf.csrf import CSRFError
 from sqlalchemy import event, text
+from sqlalchemy.engine import make_url
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -82,12 +83,21 @@ def create_app(test_config=None):
         raise RuntimeError(
             "DATAVISTA_ENV must be one of: development, production, or test."
         )
-    is_production = environment == "production"
+    vercel_environment = os.environ.get("VERCEL_ENV", "").strip().lower()
+    is_vercel_deployment = vercel_environment in {"production", "preview"}
+    is_vercel_production = vercel_environment == "production"
+    is_production = environment == "production" or is_vercel_production
     secret_key = os.environ.get("SECRET_KEY")
     if is_production and not _is_strong_production_secret(secret_key):
         raise RuntimeError(
             "Production requires a strong SECRET_KEY of at least 64 non-whitespace "
             "characters with sufficient character variety."
+        )
+
+    configured_database_url = os.environ.get("DATABASE_URL")
+    if is_vercel_deployment and not configured_database_url:
+        raise RuntimeError(
+            "Vercel deployments require DATABASE_URL configured for PostgreSQL."
         )
 
     proxy_hops = {name: _proxy_hop_count(name) for name in _PROXY_HOP_SETTINGS}
@@ -165,6 +175,13 @@ def create_app(test_config=None):
         )
 
     database_uri = normalize_database_url(app.config["SQLALCHEMY_DATABASE_URI"])
+    if (
+        is_vercel_deployment
+        and make_url(database_uri).drivername != "postgresql+psycopg"
+    ):
+        raise RuntimeError(
+            "Vercel DATABASE_URL must use PostgreSQL with Psycopg 3."
+        )
     app.config["SQLALCHEMY_DATABASE_URI"] = database_uri
     engine_options = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {}))
     for key, value in engine_options_for_database(database_uri).items():
@@ -180,7 +197,8 @@ def create_app(test_config=None):
             x_port=app.config["PROXY_FIX_X_PORT"],
         )
 
-    os.makedirs(app.instance_path, exist_ok=True)
+    if not is_vercel_deployment:
+        os.makedirs(app.instance_path, exist_ok=True)
     db.init_app(app)
     csrf.init_app(app)
 

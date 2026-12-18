@@ -15,6 +15,7 @@ _ENVIRONMENT_SETTINGS = (
     "DATAVISTA_ENV",
     "SECRET_KEY",
     "DATABASE_URL",
+    "VERCEL_ENV",
     "FLASK_DEBUG",
     "SEED_DEMO_DATA",
     "SESSION_COOKIE_SECURE",
@@ -154,6 +155,152 @@ def test_development_configuration_remains_usable(monkeypatch):
     assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
     assert app.config["SESSION_COOKIE_SECURE"] is False
     assert app.config["AUTO_INIT_DB"] is False
+
+
+def test_local_development_defaults_to_sqlite_and_creates_instance_directory(
+    monkeypatch, tmp_path
+):
+    _isolate_environment(monkeypatch, "development")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    instance_path = tmp_path / "instance"
+    assert not instance_path.exists()
+
+    flask_factory = datavista.Flask
+
+    def create_flask_app(*args, **kwargs):
+        kwargs["instance_path"] = str(instance_path)
+        return flask_factory(*args, **kwargs)
+
+    monkeypatch.setattr(datavista, "Flask", create_flask_app)
+
+    app = create_app()
+
+    assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite:///datavista.db"
+    assert app.instance_path == str(instance_path)
+    assert instance_path.is_dir()
+
+
+def test_test_configuration_can_override_database_url(monkeypatch):
+    _isolate_environment(monkeypatch, "test")
+
+    app = create_app(
+        {
+            "TESTING": True,
+            "SECRET_KEY": "test-configuration-secret",
+            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        }
+    )
+
+    assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite://"
+
+
+def _isolate_vercel_environment(monkeypatch, vercel_environment, database_url=None):
+    datavista_environment = (
+        "production" if vercel_environment == "production" else "development"
+    )
+    _isolate_environment(monkeypatch, datavista_environment)
+    monkeypatch.setenv("VERCEL_ENV", vercel_environment)
+    monkeypatch.setenv("SECRET_KEY", _valid_secret())
+    if database_url is None:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("DATABASE_URL", database_url)
+
+
+@pytest.mark.parametrize("vercel_environment", ["production", "preview"])
+def test_vercel_deployments_require_explicit_database_url(
+    monkeypatch, vercel_environment
+):
+    _isolate_vercel_environment(monkeypatch, vercel_environment)
+
+    with pytest.raises(
+        RuntimeError,
+        match="Vercel deployments require DATABASE_URL configured for PostgreSQL",
+    ):
+        create_app()
+
+
+@pytest.mark.parametrize("vercel_environment", ["production", "preview"])
+def test_vercel_deployments_reject_sqlite_database_url(
+    monkeypatch, vercel_environment
+):
+    _isolate_vercel_environment(monkeypatch, vercel_environment, "sqlite://")
+
+    with pytest.raises(
+        RuntimeError,
+        match="Vercel DATABASE_URL must use PostgreSQL with Psycopg 3",
+    ):
+        create_app()
+
+
+@pytest.mark.parametrize("vercel_environment", ["production", "preview"])
+def test_vercel_deployments_reject_unsupported_postgresql_driver(
+    monkeypatch, vercel_environment
+):
+    _isolate_vercel_environment(
+        monkeypatch,
+        vercel_environment,
+        "postgresql+psycopg2://localhost/datavista_test",
+    )
+
+    with pytest.raises(RuntimeError, match="must use the Psycopg 3 driver"):
+        create_app()
+
+
+@pytest.mark.parametrize(
+    ("vercel_environment", "database_name"),
+    [
+        ("production", "datavista_production"),
+        ("preview", "datavista_preview"),
+    ],
+)
+def test_vercel_deployments_accept_environment_specific_postgresql_without_connecting(
+    monkeypatch, vercel_environment, database_name
+):
+    from sqlalchemy.engine import Engine
+
+    _isolate_vercel_environment(
+        monkeypatch,
+        vercel_environment,
+        f"postgresql+psycopg://localhost/{database_name}",
+    )
+    monkeypatch.setattr(
+        Engine,
+        "connect",
+        lambda *args, **kwargs: pytest.fail(
+            "Application startup connected to a database."
+        ),
+    )
+
+    app = create_app()
+
+    assert app.config["SQLALCHEMY_DATABASE_URI"] == (
+        f"postgresql+psycopg://localhost/{database_name}"
+    )
+
+
+@pytest.mark.parametrize("vercel_environment", ["production", "preview"])
+def test_vercel_deployments_do_not_create_instance_directory(
+    monkeypatch, vercel_environment
+):
+    _isolate_vercel_environment(
+        monkeypatch,
+        vercel_environment,
+        "postgresql+psycopg://localhost/datavista_test",
+    )
+    monkeypatch.setattr(
+        datavista.os,
+        "makedirs",
+        lambda *args, **kwargs: pytest.fail(
+            "Application startup attempted to create a runtime directory."
+        ),
+    )
+
+    app = create_app()
+
+    assert app.config["SQLALCHEMY_DATABASE_URI"].startswith(
+        "postgresql+psycopg://"
+    )
 
 
 def test_web_worker_does_not_initialize_database_automatically(monkeypatch):
