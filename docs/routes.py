@@ -1,5 +1,6 @@
 """HTTP routes for the DataVista web application."""
 
+import csv
 import datetime as dt
 import hashlib
 import math
@@ -34,7 +35,22 @@ from datavista.analytics import (
     dataset_sales_frame,
 )
 from datavista.audit import record_audit
-from datavista.data_processing import CSVValidationError, prepare_upload, preview_payload
+from datavista.data_processing import (
+    CSVValidationError,
+    UploadTooLarge,
+    prepare_upload,
+    preview_payload,
+)
+from datavista.export_limits import (
+    MAX_ANALYTICS_EXPORT_ROWS,
+    MAX_EXCEL_EXPORT_ROWS,
+    MAX_EXPORT_BYTES,
+    MAX_PDF_SOURCE_ROWS,
+    MAX_REPORT_EXPORT_ROWS,
+    BoundedStringIO,
+    ExportLimitExceeded,
+    row_limit_message,
+)
 from datavista.executive_dashboard import executive_dashboard_overview
 from datavista.extensions import db
 from datavista.intelligence import (
@@ -85,6 +101,10 @@ def _rate_limit_headers(retry_after):
 
 def _client_address():
     return request.remote_addr or "unknown"
+
+
+def _upload_limit_label():
+    return f"{current_app.config['UPLOAD_MAX_FILE_BYTES'] / (1024 * 1024):.2f} MiB"
 
 
 def login_required(view):
@@ -631,10 +651,12 @@ def _read_tabular_upload():
     filename = secure_filename(upload.filename or "")
     if not filename:
         raise CSVValidationError("Choose a CSV file with a valid filename.")
-    limit = current_app.config["MAX_CONTENT_LENGTH"]
+    limit = current_app.config["UPLOAD_MAX_FILE_BYTES"]
     content = upload.stream.read(limit + 1)
     if len(content) > limit:
-        raise CSVValidationError("Uploads may not exceed 10 MB.")
+        raise UploadTooLarge(
+            f"Choose a smaller file (maximum {_upload_limit_label()})."
+        )
     return filename, content
 
 
@@ -670,7 +692,12 @@ def _optional_text(value):
 @login_required
 def data_import():
     imports = DatasetImport.query.order_by(DatasetImport.imported_at.desc()).limit(20)
-    return render_template("data_import.html", imports=imports)
+    return render_template(
+        "data_import.html",
+        imports=imports,
+        upload_max_bytes=current_app.config["UPLOAD_MAX_FILE_BYTES"],
+        upload_max_size=_upload_limit_label(),
+    )
 
 
 @web.get("/insights")
@@ -835,7 +862,7 @@ def _report_request_values():
     }, None
 
 
-def _requested_report(row_limit=100):
+def _requested_report(row_limit=100, source_row_limit=None):
     values, error = _report_request_values()
     if error:
         return None, error
@@ -843,7 +870,13 @@ def _requested_report(row_limit=100):
     if dataset is None or dataset.status != "completed" or dataset.is_synthetic:
         return None, ("Completed dataset not found.", 404)
     try:
-        report = build_report(**values, row_limit=row_limit)
+        report = build_report(
+            **values,
+            row_limit=row_limit,
+            source_row_limit=source_row_limit,
+        )
+    except ExportLimitExceeded as error:
+        return None, (str(error), 413)
     except ValueError as error:
         return None, (str(error), 400)
     if report is None:
@@ -854,7 +887,9 @@ def _requested_report(row_limit=100):
 @web.get("/api/reports/data")
 @login_required
 def reports_data():
-    report, error = _requested_report()
+    report, error = _requested_report(
+        source_row_limit=MAX_REPORT_EXPORT_ROWS,
+    )
     if error:
         return jsonify(error=error[0]), error[1]
     return jsonify(report)
@@ -863,9 +898,16 @@ def reports_data():
 @web.get("/api/reports/export.csv")
 @login_required
 def export_report_csv():
-    report, error = _requested_report(row_limit=None)
+    report, error = _requested_report(
+        row_limit=None,
+        source_row_limit=MAX_REPORT_EXPORT_ROWS,
+    )
     if error:
         return jsonify(error=error[0]), error[1]
+    try:
+        content = report_csv(report, max_bytes=MAX_EXPORT_BYTES)
+    except ExportLimitExceeded as error:
+        return jsonify(error=str(error)), 413
     record_audit(
         "report.exported",
         "report",
@@ -876,7 +918,6 @@ def export_report_csv():
         },
     )
     db.session.commit()
-    content = report_csv(report)
     filename = f"datavista-{report['report_type']}-{report['period']['start'] or 'empty'}.csv"
     return Response(
         content,
@@ -888,9 +929,16 @@ def export_report_csv():
 @web.get("/api/reports/export.pdf")
 @login_required
 def export_report_pdf():
-    report, error = _requested_report(row_limit=40)
+    report, error = _requested_report(
+        row_limit=40,
+        source_row_limit=MAX_PDF_SOURCE_ROWS,
+    )
     if error:
         return jsonify(error=error[0]), error[1]
+    try:
+        content = report_pdf(report, max_output_bytes=MAX_EXPORT_BYTES)
+    except ExportLimitExceeded as error:
+        return jsonify(error=str(error)), 413
     record_audit(
         "report.exported",
         "report",
@@ -901,7 +949,6 @@ def export_report_pdf():
         },
     )
     db.session.commit()
-    content = report_pdf(report)
     filename = f"datavista-{report['report_type']}-{report['period']['start'] or 'empty'}.pdf"
     return Response(
         content,
@@ -927,7 +974,11 @@ def export_report_excel():
             end=values["end"],
             year=values["year"],
             month=values["month"],
+            source_row_limit=MAX_EXCEL_EXPORT_ROWS,
+            max_output_bytes=MAX_EXPORT_BYTES,
         )
+    except ExportLimitExceeded as error:
+        return jsonify(error=str(error)), 413
     except ValueError as error:
         return jsonify(error=str(error)), 400
     if content is None:
@@ -1187,33 +1238,47 @@ def export_analytics_csv():
     dataset_id, filters, error = _dashboard_api_filters()
     if error:
         return jsonify(error=error[0]), error[1]
-    frame = dataset_sales_frame(
-        dataset_id,
-        start=filters["start"],
-        end=filters["end"],
-        category=filters["category"],
-        region=filters["region"],
-        payment_type=filters["payment_type"],
-    )
-    if frame is None:
-        return jsonify(error="Completed dataset not found."), 404
-    export = frame.copy()
-    for column in export.columns:
-        export[column] = export[column].map(
-            lambda value: (
-                "'" + value
-                if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r"))
-                else value
-            )
+    try:
+        frame = dataset_sales_frame(
+            dataset_id,
+            start=filters["start"],
+            end=filters["end"],
+            category=filters["category"],
+            region=filters["region"],
+            payment_type=filters["payment_type"],
+            max_rows=MAX_ANALYTICS_EXPORT_ROWS,
         )
+        if frame is None:
+            return jsonify(error="Completed dataset not found."), 404
+        if len(frame) > MAX_ANALYTICS_EXPORT_ROWS:
+            raise ExportLimitExceeded(
+                row_limit_message("CSV", MAX_ANALYTICS_EXPORT_ROWS)
+            )
+        output = BoundedStringIO(MAX_EXPORT_BYTES)
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(frame.columns)
+        for row in frame.itertuples(index=False, name=None):
+            safe_row = []
+            for value in row:
+                if pd.isna(value):
+                    safe_row.append("")
+                elif isinstance(value, str) and value.startswith(
+                    ("=", "+", "-", "@", "\t", "\r")
+                ):
+                    safe_row.append("'" + value)
+                else:
+                    safe_row.append(value)
+            writer.writerow(safe_row)
+        content = output.getvalue()
+    except ExportLimitExceeded as error:
+        return jsonify(error=str(error)), 413
     record_audit(
         "analytics.exported",
         "dataset",
         dataset_id,
-        details={"format": "csv", "rows": len(export)},
+        details={"format": "csv", "rows": len(frame)},
     )
     db.session.commit()
-    content = export.to_csv(index=False)
     return Response(
         content,
         mimetype="text/csv",
@@ -1229,6 +1294,8 @@ def preview_dataset():
     try:
         filename, content = _read_tabular_upload()
         prepared = prepare_upload(content, filename)
+    except UploadTooLarge as error:
+        return jsonify(error=str(error)), 413
     except CSVValidationError as error:
         return jsonify(error=str(error)), 400
     return jsonify(preview_payload(prepared))
@@ -1243,6 +1310,9 @@ def import_dataset():
     try:
         filename, content = _read_tabular_upload()
         prepared = prepare_upload(content, filename)
+    except UploadTooLarge as error:
+        _record_failed_upload(filename, str(error))
+        return jsonify(error=str(error)), 413
     except CSVValidationError as error:
         _record_failed_upload(filename, str(error))
         return jsonify(error=str(error)), 400

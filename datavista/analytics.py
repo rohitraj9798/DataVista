@@ -323,6 +323,7 @@ def dataset_sales_frame(
     category=None,
     region=None,
     payment_type=None,
+    max_rows=None,
 ):
     """Load selected real dataset rows from the normalized or CSV schema."""
     dataset = db.session.get(DatasetImport, dataset_import_id)
@@ -421,6 +422,8 @@ def dataset_sales_frame(
             )
             query = query.filter(matching_payment.exists())
 
+    if max_rows is not None:
+        query = query.limit(max_rows + 1)
     records = [dict(row._mapping) for row in query.all()]
     frame = pd.DataFrame.from_records(records, columns=_FRAME_COLUMNS)
     if frame.empty:

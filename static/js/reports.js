@@ -81,6 +81,36 @@
     alert.hidden = !message;
     alert.textContent = message || "";
   };
+  const clearReport = () => {
+    [
+      "report-revenue",
+      "report-discounts",
+      "report-net-revenue",
+      "report-profit",
+      "report-orders",
+      "report-customers",
+      "report-aov",
+      "report-cancellations",
+    ].forEach((id) => text(id, "—"));
+    text("report-title", "Report unavailable");
+    text("report-period", "");
+    text("report-status", "Limit exceeded");
+    text("report-summary", "");
+    text("report-profit-note", "");
+    text("report-row-count", "");
+    text("report-table-title", "Report unavailable");
+    document.getElementById("report-table-head").replaceChildren();
+    document.getElementById("report-table-body").replaceChildren();
+    document.getElementById("report-map-panel").hidden = true;
+    document.getElementById("reports-map-points").replaceChildren();
+    ["download-report-csv", "download-report-excel", "download-report-pdf"].forEach(
+      (id) => {
+        const link = document.getElementById(id);
+        link.removeAttribute("href");
+        link.setAttribute("aria-disabled", "true");
+      },
+    );
+  };
   const parameters = () => {
     const params = new URLSearchParams({
       dataset_id: fields.dataset?.value || root.dataset.datasetId,
@@ -205,7 +235,10 @@
     const params = parameters();
     const response = await fetch(`${root.dataset.dataUrl}?${params}`);
     const report = await response.json();
-    if (!response.ok) throw new Error(report.error || "Unable to generate this report.");
+    if (!response.ok) {
+      if (response.status === 413) clearReport();
+      throw new Error(report.error || "Unable to generate this report.");
+    }
     render(report);
   };
 

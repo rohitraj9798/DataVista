@@ -6,7 +6,6 @@ import unicodedata
 from datetime import date, timedelta
 from xml.sax.saxutils import escape
 import tempfile
-from pathlib import Path
 
 import pandas as pd
 from openpyxl import Workbook
@@ -26,6 +25,15 @@ from reportlab.platypus import (
 
 from .analytics import dataset_sales_frame
 from .extensions import db
+from .export_limits import (
+    MAX_EXCEL_EXPORT_ROWS,
+    MAX_EXPORT_BYTES,
+    ExportLimitExceeded,
+    BoundedBinaryWriter,
+    BoundedStringIO,
+    byte_limit_message,
+    row_limit_message,
+)
 from .financials import has_complete_profit_inputs
 from .models import DatasetImport
 
@@ -368,6 +376,7 @@ def build_report(
     year=None,
     month=None,
     row_limit=100,
+    source_row_limit=None,
 ):
     """Build report data from one completed, non-synthetic dataset."""
     if report_type not in REPORT_TYPES:
@@ -375,10 +384,12 @@ def build_report(
     dataset = db.session.get(DatasetImport, dataset_id)
     if dataset is None or dataset.status != "completed" or dataset.is_synthetic:
         return None
-    frame = dataset_sales_frame(dataset_id)
+    frame = dataset_sales_frame(dataset_id, max_rows=source_row_limit)
     currency = "BRL" if dataset.dataset_type == "olist" else None
     if frame is None:
         return None
+    if source_row_limit is not None and len(frame) > source_row_limit:
+        raise ExportLimitExceeded(row_limit_message("report", source_row_limit))
     if frame.empty:
         return {
             "status": "no_data",
@@ -504,9 +515,9 @@ def build_report(
     }
 
 
-def report_csv(report):
+def report_csv(report, max_bytes=MAX_EXPORT_BYTES):
     """Serialize a report table while preventing spreadsheet formula injection."""
-    output = io.StringIO(newline="")
+    output = BoundedStringIO(max_bytes)
     columns = _REPORT_COLUMNS[report["report_type"]]
     writer = csv.DictWriter(
         output,
@@ -552,9 +563,10 @@ def _display_value(key, value, currency):
     return str(value)
 
 
-def report_pdf(report):
+def report_pdf(report, max_output_bytes=MAX_EXPORT_BYTES):
     """Render a concise, printable PDF with observed metrics and report rows."""
-    output = io.BytesIO()
+    content = io.BytesIO()
+    output = BoundedBinaryWriter(content, max_output_bytes)
     document = SimpleDocTemplate(
         output,
         pagesize=landscape(A4),
@@ -661,7 +673,7 @@ def report_pdf(report):
             ]
         )
     document.build(story)
-    return output.getvalue()
+    return content.getvalue()
 
 
 _EXCEL_HEADER_FILL = PatternFill("solid", fgColor="342D5D")
@@ -808,6 +820,8 @@ def build_excel_workbook(
     end=None,
     year=None,
     month=None,
+    source_row_limit=MAX_EXCEL_EXPORT_ROWS,
+    max_output_bytes=MAX_EXPORT_BYTES,
 ):
     """Create a professional workbook using the existing report and sales pipeline."""
     report = build_report(
@@ -818,15 +832,25 @@ def build_excel_workbook(
         year=year,
         month=month,
         row_limit=None,
+        source_row_limit=source_row_limit,
     )
     if report is None:
         return None
 
     period_start = pd.to_datetime(report["period"]["start"]).date() if report["period"]["start"] else None
     period_end = pd.to_datetime(report["period"]["end"]).date() if report["period"]["end"] else None
-    frame = dataset_sales_frame(dataset_id, period_start, period_end)
+    frame = dataset_sales_frame(
+        dataset_id,
+        period_start,
+        period_end,
+        max_rows=source_row_limit,
+    )
     if frame is None:
         frame = pd.DataFrame()
+    if source_row_limit is not None and len(frame) > source_row_limit:
+        raise ExportLimitExceeded(
+            row_limit_message("Excel", source_row_limit)
+        )
     valid = _valid_sales(frame)
     metrics = report["metrics"]
     gross_revenue = float(metrics["gross_sales"] or 0.0)
@@ -1142,16 +1166,11 @@ def build_excel_workbook(
         },
     )
 
-    output = tempfile.NamedTemporaryFile(prefix="datavista-", suffix=".xlsx", delete=False)
-    temporary_path = output.name
-    output.close()
-    try:
-        workbook.save(temporary_path)
-        with open(temporary_path, "rb") as workbook_file:
-            content = workbook_file.read()
-    finally:
-        try:
-            Path(temporary_path).unlink(missing_ok=True)
-        except OSError:
-            pass
+    with tempfile.TemporaryFile(mode="w+b") as output_file:
+        workbook.save(output_file)
+        output_file.seek(0, io.SEEK_END)
+        if output_file.tell() > max_output_bytes:
+            raise ExportLimitExceeded(byte_limit_message())
+        output_file.seek(0)
+        content = output_file.read()
     return content

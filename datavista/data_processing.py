@@ -4,12 +4,14 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass
+from xml.etree.ElementTree import ParseError
 
 import numpy as np
 import pandas as pd
 
 MAX_CSV_ROWS = 100_000
 MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_XLSX_ZIP_ENTRIES = 4_096
 PREVIEW_ROWS = 20
 
 _ALIASES = {
@@ -46,6 +48,10 @@ _OUTLIER_COLUMNS = ("quantity", "unit_price", "revenue")
 
 class CSVValidationError(ValueError):
     """Raised when an uploaded CSV cannot be safely normalized."""
+
+
+class UploadTooLarge(CSVValidationError):
+    """Raised when an uploaded file exceeds the configured file-size limit."""
 
 
 @dataclass(frozen=True)
@@ -281,6 +287,8 @@ def prepare_upload(content, filename):
 
     try:
         if filename.lower().endswith(".csv"):
+            if b"\x00" in content:
+                raise CSVValidationError("The CSV file must contain valid text data.")
             raw = pd.read_csv(
                 io.BytesIO(content),
                 dtype=str,
@@ -289,9 +297,26 @@ def prepare_upload(content, filename):
             )
         else:
             with zipfile.ZipFile(io.BytesIO(content)) as workbook:
-                total_uncompressed = sum(item.file_size for item in workbook.infolist())
+                entries = workbook.infolist()
+                if len(entries) > MAX_XLSX_ZIP_ENTRIES:
+                    raise CSVValidationError(
+                        "The Excel workbook contains too many internal files."
+                    )
+                names = {item.filename for item in entries}
+                if (
+                    "[Content_Types].xml" not in names
+                    or "xl/workbook.xml" not in names
+                    or len(names) != len(entries)
+                    or any(item.flag_bits & 0x1 for item in entries)
+                ):
+                    raise CSVValidationError(
+                        "The uploaded file is not a valid, unencrypted Excel workbook."
+                    )
+                total_uncompressed = sum(item.file_size for item in entries)
                 if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
-                    raise CSVValidationError("The Excel workbook expands beyond the 50 MB limit.")
+                    raise CSVValidationError(
+                        "The Excel workbook expands beyond the 50 MiB limit."
+                    )
             raw = pd.read_excel(
                 io.BytesIO(content),
                 dtype=str,
@@ -301,7 +326,19 @@ def prepare_upload(content, filename):
             )
     except CSVValidationError:
         raise
-    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError, ValueError, OSError, zipfile.BadZipFile) as error:
+    except (
+        pd.errors.ParserError,
+        pd.errors.EmptyDataError,
+        UnicodeDecodeError,
+        ValueError,
+        OSError,
+        EOFError,
+        KeyError,
+        RuntimeError,
+        ParseError,
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+    ) as error:
         raise CSVValidationError("The uploaded file is not a readable CSV or Excel workbook.") from error
     except ImportError as error:
         raise CSVValidationError("Excel import support is unavailable; install the declared openpyxl dependency.") from error

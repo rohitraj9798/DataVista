@@ -17,6 +17,9 @@ from .database_config import engine_options_for_database, normalize_database_url
 
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
+_LOCAL_UPLOAD_REQUEST_LIMIT = 10 * 1024 * 1024
+_VERCEL_UPLOAD_REQUEST_LIMIT = 4 * 1024 * 1024
+_UPLOAD_MULTIPART_OVERHEAD = 64 * 1024
 _PROXY_HOP_SETTINGS = (
     "PROXY_FIX_X_FOR",
     "PROXY_FIX_X_PROTO",
@@ -63,6 +66,68 @@ def _environment_int(name, default, minimum, maximum):
     return parsed
 
 
+def _upload_request_limit(is_vercel_deployment):
+    default = (
+        _VERCEL_UPLOAD_REQUEST_LIMIT
+        if is_vercel_deployment
+        else _LOCAL_UPLOAD_REQUEST_LIMIT
+    )
+    maximum = default
+    return _environment_int(
+        "DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES",
+        default,
+        _UPLOAD_MULTIPART_OVERHEAD + 1,
+        maximum,
+    )
+
+
+def _validate_vercel_upload_config(app, request_limit):
+    configured_request_limit = app.config["MAX_CONTENT_LENGTH"]
+    configured_file_limit = app.config["UPLOAD_MAX_FILE_BYTES"]
+    configured_overhead = app.config["UPLOAD_MULTIPART_OVERHEAD_BYTES"]
+
+    if configured_overhead != _UPLOAD_MULTIPART_OVERHEAD:
+        raise RuntimeError(
+            "Vercel UPLOAD_MULTIPART_OVERHEAD_BYTES cannot be changed."
+        )
+    if (
+        isinstance(configured_request_limit, bool)
+        or not isinstance(configured_request_limit, int)
+        or configured_request_limit <= _UPLOAD_MULTIPART_OVERHEAD
+    ):
+        raise RuntimeError(
+            "Vercel MAX_CONTENT_LENGTH must be an integer greater than the "
+            "multipart overhead."
+        )
+    if configured_request_limit > request_limit:
+        raise RuntimeError(
+            "Vercel MAX_CONTENT_LENGTH cannot exceed the configured request limit."
+        )
+    if (
+        isinstance(configured_file_limit, bool)
+        or not isinstance(configured_file_limit, int)
+        or configured_file_limit < 1
+    ):
+        raise RuntimeError(
+            "Vercel UPLOAD_MAX_FILE_BYTES must be a positive integer."
+        )
+
+    maximum_file_limit = configured_request_limit - _UPLOAD_MULTIPART_OVERHEAD
+    if configured_file_limit > maximum_file_limit:
+        default_file_limit = request_limit - _UPLOAD_MULTIPART_OVERHEAD
+        if (
+            configured_request_limit < request_limit
+            and configured_file_limit == default_file_limit
+        ):
+            configured_file_limit = maximum_file_limit
+        else:
+            raise RuntimeError(
+                "Vercel UPLOAD_MAX_FILE_BYTES cannot exceed "
+                "MAX_CONTENT_LENGTH minus multipart overhead."
+            )
+    app.config["UPLOAD_MAX_FILE_BYTES"] = configured_file_limit
+
+
 def _is_strong_production_secret(value):
     if not isinstance(value, str) or len(value) < 64:
         return False
@@ -99,6 +164,7 @@ def create_app(test_config=None):
         raise RuntimeError(
             "Vercel deployments require DATABASE_URL configured for PostgreSQL."
         )
+    upload_request_limit = _upload_request_limit(is_vercel_deployment)
 
     proxy_hops = {name: _proxy_hop_count(name) for name in _PROXY_HOP_SETTINGS}
     app = Flask(
@@ -130,7 +196,9 @@ def create_app(test_config=None):
         ),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         WTF_CSRF_TIME_LIMIT=3600,
-        MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+        MAX_CONTENT_LENGTH=upload_request_limit,
+        UPLOAD_MAX_FILE_BYTES=upload_request_limit - _UPLOAD_MULTIPART_OVERHEAD,
+        UPLOAD_MULTIPART_OVERHEAD_BYTES=_UPLOAD_MULTIPART_OVERHEAD,
         AUTO_INIT_DB=False,
         DEBUG=_environment_bool("FLASK_DEBUG", default=False) and not is_production,
         **proxy_hops,
@@ -162,6 +230,8 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    if is_vercel_deployment:
+        _validate_vercel_upload_config(app, upload_request_limit)
     if is_production:
         app.config.update(
             SECRET_KEY=secret_key,
@@ -220,6 +290,20 @@ def create_app(test_config=None):
     def handle_http_error(error):
         status = error.code or 500
         if request.path.startswith("/api/"):
+            if status == 413 and request.path in {
+                "/api/datasets/import",
+                "/api/datasets/preview",
+            }:
+                max_file_mib = app.config["UPLOAD_MAX_FILE_BYTES"] / (1024 * 1024)
+                return (
+                    jsonify(
+                        error=(
+                            "Upload request is too large. Choose a smaller file "
+                            f"(maximum {max_file_mib:.2f} MiB)."
+                        )
+                    ),
+                    status,
+                )
             return jsonify(error=error.description), status
         return (
             render_template(

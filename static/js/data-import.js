@@ -72,6 +72,12 @@
   const postFile = async (endpoint) => {
     const file = fileInput.files?.[0];
     if (!file) throw new Error("Choose a CSV or Excel (.xlsx) file first.");
+    const maxBytes = Number(fileInput.dataset.maxBytes);
+    if (Number.isFinite(maxBytes) && maxBytes > 0 && file.size > maxBytes) {
+      throw new Error(
+        `This file is larger than ${fileInput.dataset.maxSize}. Choose a smaller file.`,
+      );
+    }
     const payload = new FormData();
     payload.append("file", file);
     const response = await fetch(endpoint, {
@@ -89,7 +95,7 @@
     previewReady = false;
     importButton.hidden = true;
     previewButton.disabled = true;
-    setAlert("Reading and validating CSV…");
+    setAlert("Reading and validating your file…");
     try {
       const data = await postFile("/api/datasets/preview");
       renderPreview(data);

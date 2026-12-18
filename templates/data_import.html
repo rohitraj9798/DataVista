@@ -34,7 +34,7 @@
 
     <section class="panel glass-panel import-card">
       <div class="panel-heading">
-        <div><h2>Upload and preview</h2><p>CSV or Excel (.xlsx) · up to 10 MB and 100,000 rows · no raw file is retained</p></div>
+        <div><h2>Upload and preview</h2><p>CSV or Excel (.xlsx) · up to {{ upload_max_size }} per file, 100,000 rows, and 50 MiB uncompressed workbook data · no raw file is retained</p></div>
         <span class="feature-icon violet"><i data-lucide="file-up"></i></span>
       </div>
       <div class="import-contract">
@@ -44,7 +44,7 @@
       </div>
       <form id="csv-upload-form" class="upload-form">
         <label for="csv-file">Transaction file</label>
-        <input id="csv-file" name="file" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+        <input id="csv-file" name="file" type="file" data-max-bytes="{{ upload_max_bytes }}" data-max-size="{{ upload_max_size }}" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
         <div class="upload-actions">
           <button class="button button-primary" id="preview-csv" type="submit"><i data-lucide="scan-search"></i> Preview and validate</button>
           <button class="button button-secondary" id="import-csv" type="button" hidden>Import validated rows</button>

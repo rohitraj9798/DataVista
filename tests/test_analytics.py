@@ -2,16 +2,19 @@ import csv
 import io
 import math
 import re
+import zipfile
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
+from openpyxl import Workbook
 from sqlalchemy import text
 from werkzeug.security import generate_password_hash
 
 from datavista import create_app
-from datavista.data_processing import prepare_csv
+from datavista import data_processing
+from datavista.data_processing import CSVValidationError, prepare_csv, prepare_upload
 from datavista.executive_dashboard import _finance
 from datavista.extensions import db
 from datavista.models import (
@@ -25,6 +28,7 @@ from datavista.models import (
     Seller,
     User,
 )
+from docs import routes as web_routes
 
 
 @pytest.fixture
@@ -107,6 +111,15 @@ def _upload(client, path, filename="sales.csv", content=None, headers=None):
         headers=headers,
         content_type="multipart/form-data",
     )
+
+
+def _sized_valid_csv(size):
+    header = b"order_id,order_date,product_name,quantity,unit_price,padding\n"
+    prefix = b"order-1,2024-01-01,Product,1,10,"
+    padding = size - len(header) - len(prefix) - 1
+    if padding < 1:
+        raise ValueError("Requested CSV size is too small.")
+    return header + prefix + b"x" * padding + b"\n"
 
 
 def _financial_sample_csv(order_count=300):
@@ -645,7 +658,7 @@ def test_overview_defaults_to_selected_dataset_date_range_and_hides_demo_data(ap
     ).get_json() == {"empty": True}
 
 
-def test_csv_upload_preview_import_history_and_analytics(app):
+def test_csv_upload_preview_import_history_and_analytics(app, monkeypatch):
     client = _authenticated_client(app)
     headers = _csrf_header(client)
     preview = _upload(client, "/api/datasets/preview", headers=headers)
@@ -660,7 +673,12 @@ def test_csv_upload_preview_import_history_and_analytics(app):
     import_data = imported.get_json()
     assert import_data["records_imported"] == 6
     assert import_data["quality_score"] == 75.0
-    assert client.get("/data-import").status_code == 200
+    import_page = client.get("/data-import")
+    assert import_page.status_code == 200
+    assert (
+        f'data-max-bytes="{app.config["UPLOAD_MAX_FILE_BYTES"]}"'.encode()
+        in import_page.data
+    )
     analytics_page = client.get(
         f"/analytics?dataset_id={import_data['import_id']}"
     )
@@ -760,6 +778,244 @@ def test_csv_upload_preview_import_history_and_analytics(app):
     assert exported.status_code == 200
     assert exported.mimetype == "text/csv"
     assert len(exported.data.decode().splitlines()) == 3
+
+    with app.app_context():
+        sale = ImportedSale.query.filter_by(
+            dataset_import_id=import_data["import_id"]
+        ).first()
+        sale.product_name = "=Formula"
+        db.session.commit()
+    formula_export = client.get(
+        f"/api/analytics/export.csv?dataset_id={import_data['import_id']}"
+    )
+    assert "'=Formula" in formula_export.get_data(as_text=True)
+
+    monkeypatch.setattr(web_routes, "MAX_ANALYTICS_EXPORT_ROWS", 5)
+    oversized = client.get(
+        f"/api/analytics/export.csv?dataset_id={import_data['import_id']}"
+    )
+    assert oversized.status_code == 413
+    assert "not silently truncated" in oversized.get_json()["error"]
+
+    monkeypatch.setattr(web_routes, "MAX_ANALYTICS_EXPORT_ROWS", 10_000)
+    monkeypatch.setattr(web_routes, "MAX_EXPORT_BYTES", 16)
+    oversized_bytes = client.get(
+        f"/api/analytics/export.csv?dataset_id={import_data['import_id']}"
+    )
+    assert oversized_bytes.status_code == 413
+    assert "4 MiB response limit" in oversized_bytes.get_json()["error"]
+
+
+def test_upload_file_size_boundary_and_multipart_mime_are_handled(app):
+    client = _authenticated_client(app)
+    headers = _csrf_header(client)
+    max_file_bytes = 2 * 1024
+    app.config["UPLOAD_MAX_FILE_BYTES"] = max_file_bytes
+    app.config["MAX_CONTENT_LENGTH"] = max_file_bytes + 64 * 1024
+
+    response = client.post(
+        "/api/datasets/preview",
+        data={
+            "file": (
+                io.BytesIO(_sized_valid_csv(max_file_bytes)),
+                "sales.csv",
+                "application/octet-stream",
+            )
+        },
+        headers=headers,
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 200
+
+    too_large = _upload(
+        client,
+        "/api/datasets/preview",
+        content=_sized_valid_csv(max_file_bytes + 1),
+        headers=headers,
+    )
+    assert too_large.status_code == 413
+    assert "Choose a smaller file" in too_large.get_json()["error"]
+
+
+def test_oversized_upload_request_has_a_clear_error_response(app):
+    client = _authenticated_client(app)
+    headers = _csrf_header(client)
+    app.config["MAX_CONTENT_LENGTH"] = 1024
+    app.config["UPLOAD_MAX_FILE_BYTES"] = 512
+
+    response = _upload(
+        client,
+        "/api/datasets/preview",
+        content=_sized_valid_csv(2048),
+        headers=headers,
+    )
+
+    assert response.status_code == 413
+    assert "Upload request is too large" in response.get_json()["error"]
+
+
+def test_upload_extension_text_and_row_count_limits(monkeypatch):
+    with pytest.raises(CSVValidationError, match=r"\.csv or \.xlsx"):
+        prepare_upload(b"not important", "sales.txt")
+    with pytest.raises(CSVValidationError, match="valid text"):
+        prepare_upload(b"\x00\x01\x02", "sales.csv")
+
+    monkeypatch.setattr(data_processing, "MAX_CSV_ROWS", 2)
+    rows = (
+        "order_id,order_date,product_name,quantity,unit_price\n"
+        "one,2024-01-01,First,1,10\n"
+        "two,2024-01-02,Second,1,20\n"
+    ).encode()
+    assert len(prepare_upload(rows, "sales.csv").frame) == 2
+    with pytest.raises(CSVValidationError, match="at most 2 data rows"):
+        prepare_upload(rows + b"three,2024-01-03,Third,1,30\n", "sales.csv")
+
+
+def test_xlsx_row_count_limit_accepts_boundary_and_rejects_one_more(monkeypatch):
+    def workbook_with_rows(row_count):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(
+            ["order_id", "order_date", "product_name", "quantity", "unit_price"]
+        )
+        for row_number in range(row_count):
+            sheet.append(
+                [
+                    f"order-{row_number}",
+                    "2024-01-01",
+                    f"Product {row_number}",
+                    1,
+                    10,
+                ]
+            )
+        content = io.BytesIO()
+        workbook.save(content)
+        return content.getvalue()
+
+    monkeypatch.setattr(data_processing, "MAX_CSV_ROWS", 2)
+
+    accepted = prepare_upload(workbook_with_rows(2), "sales.xlsx")
+    assert len(accepted.frame) == 2
+    with pytest.raises(CSVValidationError, match="at most 2 data rows"):
+        prepare_upload(workbook_with_rows(3), "sales.xlsx")
+
+
+def test_malformed_and_expanding_xlsx_files_are_rejected(monkeypatch):
+    with pytest.raises(CSVValidationError, match="not a readable"):
+        prepare_upload(b"not a workbook", "sales.xlsx")
+
+    malformed = io.BytesIO()
+    with zipfile.ZipFile(malformed, "w") as archive:
+        archive.writestr("[Content_Types].xml", b"types")
+    with pytest.raises(CSVValidationError, match="not a valid"):
+        prepare_upload(malformed.getvalue(), "sales.xlsx")
+
+    expansion = io.BytesIO()
+    with zipfile.ZipFile(expansion, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", b"x" * 60)
+        archive.writestr("xl/workbook.xml", b"y" * 60)
+    monkeypatch.setattr(data_processing, "MAX_XLSX_UNCOMPRESSED_BYTES", 100)
+    with pytest.raises(CSVValidationError, match="50 MiB limit"):
+        prepare_upload(expansion.getvalue(), "sales.xlsx")
+
+
+def _minimal_xlsx_bytes():
+    workbook = io.BytesIO()
+    with zipfile.ZipFile(workbook, "w") as archive:
+        archive.writestr("[Content_Types].xml", b"types")
+        archive.writestr("xl/workbook.xml", b"workbook")
+        archive.writestr("xl/worksheets/sheet1.xml", b"sheet")
+    return workbook.getvalue()
+
+
+def _mark_zip_entry_encrypted(content, filename):
+    archive = bytearray(content)
+    filename_bytes = filename.encode()
+    records = (
+        (b"PK\x03\x04", 30, 26, 28, 6, None),
+        (b"PK\x01\x02", 46, 28, 30, 8, 32),
+    )
+    modified_records = 0
+    for (
+        signature,
+        header_size,
+        name_length_offset,
+        extra_length_offset,
+        flag_offset,
+        comment_length_offset,
+    ) in records:
+        record_start = archive.find(signature)
+        while record_start >= 0:
+            name_length = int.from_bytes(
+                archive[record_start + name_length_offset : record_start + name_length_offset + 2],
+                "little",
+            )
+            extra_length = int.from_bytes(
+                archive[record_start + extra_length_offset : record_start + extra_length_offset + 2],
+                "little",
+            )
+            comment_length = (
+                int.from_bytes(
+                    archive[
+                        record_start + comment_length_offset :
+                        record_start + comment_length_offset + 2
+                    ],
+                    "little",
+                )
+                if comment_length_offset is not None
+                else 0
+            )
+            name_start = record_start + header_size
+            entry_name = archive[name_start : name_start + name_length]
+            if entry_name == filename_bytes:
+                flag_start = record_start + flag_offset
+                flags = int.from_bytes(archive[flag_start : flag_start + 2], "little")
+                archive[flag_start : flag_start + 2] = (flags | 0x1).to_bytes(
+                    2, "little"
+                )
+                modified_records += 1
+            record_start = archive.find(
+                signature,
+                name_start + name_length + extra_length + comment_length,
+            )
+    assert modified_records == 2
+    return bytes(archive)
+
+
+def test_encrypted_xlsx_is_rejected():
+    encrypted = _mark_zip_entry_encrypted(
+        _minimal_xlsx_bytes(),
+        "xl/workbook.xml",
+    )
+
+    with pytest.raises(
+        CSVValidationError,
+        match="not a valid, unencrypted Excel workbook",
+    ):
+        prepare_upload(encrypted, "sales.xlsx")
+
+
+def test_xlsx_with_duplicate_zip_entries_is_rejected():
+    duplicate = io.BytesIO()
+    with zipfile.ZipFile(duplicate, "w") as archive:
+        archive.writestr("[Content_Types].xml", b"types")
+        archive.writestr("xl/workbook.xml", b"workbook")
+        archive.writestr("xl/worksheets/sheet1.xml", b"sheet")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("xl/workbook.xml", b"duplicate")
+
+    with pytest.raises(
+        CSVValidationError,
+        match="not a valid, unencrypted Excel workbook",
+    ):
+        prepare_upload(duplicate.getvalue(), "sales.xlsx")
+
+
+def test_xlsx_zip_entry_limit_is_enforced(monkeypatch):
+    monkeypatch.setattr(data_processing, "MAX_XLSX_ZIP_ENTRIES", 2)
+
+    with pytest.raises(CSVValidationError, match="too many internal files"):
+        prepare_upload(_minimal_xlsx_bytes(), "sales.xlsx")
 
 
 def test_invalid_csv_is_rejected_and_recorded(app):

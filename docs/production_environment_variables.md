@@ -16,6 +16,13 @@ production configuration.
 | `SEED_DEMO_DATA` | `false` | Synthetic rows are disabled in production regardless of overrides. Keep disabled. |
 | `FLASK_DEBUG` | `false` | Development debug toggle. Production forces debug off. |
 | `SESSION_COOKIE_SECURE` | `true` in production | Production forces secure cookies. The example's `false` value is only for local HTTP development. `HttpOnly`, `SameSite=Lax`, and eight-hour session lifetime are configured by the app. |
+| `DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES` | 10 MiB locally; 4 MiB on Vercel | Optional lower request-body limit for CSV/XLSX uploads. The app reserves 64 KiB for multipart overhead. Values must be greater than that reserve and cannot exceed the environment default. |
+
+The upload request limit includes multipart encoding overhead. The UI displays
+the effective maximum file size after reserving 64 KiB: approximately 9.94 MiB
+locally and 3.94 MiB on Vercel. Vercel's 4 MiB application limit stays below
+the platform's 4.5 MB request-body limit; it does not override Vercel's
+upstream limit. The setting can lower these caps but cannot raise them.
 
 Use an absolute SQLite path when placing the database outside the project, for
 example:

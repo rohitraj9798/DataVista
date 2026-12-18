@@ -13,6 +13,7 @@ from scripts import init_db
 
 _ENVIRONMENT_SETTINGS = (
     "DATAVISTA_ENV",
+    "DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES",
     "SECRET_KEY",
     "DATABASE_URL",
     "VERCEL_ENV",
@@ -178,6 +179,110 @@ def test_local_development_defaults_to_sqlite_and_creates_instance_directory(
     assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite:///datavista.db"
     assert app.instance_path == str(instance_path)
     assert instance_path.is_dir()
+    assert app.config["MAX_CONTENT_LENGTH"] == 10 * 1024 * 1024
+    assert app.config["UPLOAD_MAX_FILE_BYTES"] == 10 * 1024 * 1024 - 64 * 1024
+
+
+@pytest.mark.parametrize(
+    ("vercel_environment", "expected_request_limit"),
+    [
+        ("preview", 4 * 1024 * 1024),
+        ("production", 4 * 1024 * 1024),
+    ],
+)
+def test_vercel_upload_request_limit_is_conservative_and_explicit(
+    monkeypatch, vercel_environment, expected_request_limit
+):
+    _isolate_vercel_environment(
+        monkeypatch,
+        vercel_environment,
+        "postgresql+psycopg://localhost/datavista_test",
+    )
+
+    app = create_app()
+
+    assert app.config["MAX_CONTENT_LENGTH"] == expected_request_limit
+    assert app.config["MAX_CONTENT_LENGTH"] < 4_500_000
+    assert app.config["UPLOAD_MULTIPART_OVERHEAD_BYTES"] == 64 * 1024
+    assert app.config["UPLOAD_MAX_FILE_BYTES"] == expected_request_limit - 64 * 1024
+
+
+def test_upload_request_limit_can_only_be_lowered(monkeypatch):
+    _isolate_vercel_environment(
+        monkeypatch,
+        "preview",
+        "postgresql+psycopg://localhost/datavista_test",
+    )
+    monkeypatch.setenv("DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES", str(3 * 1024 * 1024))
+
+    app = create_app()
+
+    assert app.config["MAX_CONTENT_LENGTH"] == 3 * 1024 * 1024
+    monkeypatch.setenv("DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES", str(5 * 1024 * 1024))
+    with pytest.raises(RuntimeError, match="DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES"):
+        create_app()
+
+
+@pytest.mark.parametrize("vercel_environment", ["preview", "production"])
+@pytest.mark.parametrize(
+    ("test_config", "message"),
+    [
+        (
+            {"MAX_CONTENT_LENGTH": 5 * 1024 * 1024},
+            "MAX_CONTENT_LENGTH cannot exceed",
+        ),
+        (
+            {"UPLOAD_MAX_FILE_BYTES": 4 * 1024 * 1024},
+            "UPLOAD_MAX_FILE_BYTES cannot exceed",
+        ),
+        (
+            {"UPLOAD_MULTIPART_OVERHEAD_BYTES": 1},
+            "UPLOAD_MULTIPART_OVERHEAD_BYTES cannot be changed",
+        ),
+        (
+            {
+                "MAX_CONTENT_LENGTH": 3 * 1024 * 1024,
+                "UPLOAD_MAX_FILE_BYTES": 3 * 1024 * 1024,
+            },
+            "UPLOAD_MAX_FILE_BYTES cannot exceed",
+        ),
+    ],
+)
+def test_vercel_factory_rejects_unsafe_upload_overrides(
+    monkeypatch, vercel_environment, test_config, message
+):
+    _isolate_vercel_environment(
+        monkeypatch,
+        vercel_environment,
+        "postgresql+psycopg://localhost/datavista_test",
+    )
+
+    with pytest.raises(RuntimeError, match=message):
+        create_app(test_config)
+
+
+@pytest.mark.parametrize("vercel_environment", ["preview", "production"])
+def test_vercel_factory_allows_lower_upload_limits(monkeypatch, vercel_environment):
+    _isolate_vercel_environment(
+        monkeypatch,
+        vercel_environment,
+        "postgresql+psycopg://localhost/datavista_test",
+    )
+
+    lower_request_limit = 3 * 1024 * 1024
+    request_limited_app = create_app(
+        {"MAX_CONTENT_LENGTH": lower_request_limit}
+    )
+    assert request_limited_app.config["MAX_CONTENT_LENGTH"] == lower_request_limit
+    assert (
+        request_limited_app.config["UPLOAD_MAX_FILE_BYTES"]
+        == lower_request_limit - 64 * 1024
+    )
+
+    lower_file_limit = 2 * 1024 * 1024
+    file_limited_app = create_app({"UPLOAD_MAX_FILE_BYTES": lower_file_limit})
+    assert file_limited_app.config["MAX_CONTENT_LENGTH"] == 4 * 1024 * 1024
+    assert file_limited_app.config["UPLOAD_MAX_FILE_BYTES"] == lower_file_limit
 
 
 def test_test_configuration_can_override_database_url(monkeypatch):

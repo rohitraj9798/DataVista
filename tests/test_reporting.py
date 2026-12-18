@@ -7,6 +7,7 @@ from openpyxl import load_workbook
 from werkzeug.security import generate_password_hash
 
 from datavista import create_app
+from datavista import reporting
 from datavista.extensions import db
 from datavista.models import (
     Customer,
@@ -17,6 +18,7 @@ from datavista.models import (
     Product,
     User,
 )
+from docs import routes as web_routes
 
 
 @pytest.fixture
@@ -153,6 +155,25 @@ def test_summary_month_week_customer_product_and_geography_reports_use_real_rows
     assert "approximate" in geography["map_note"]
 
 
+def test_interactive_report_data_rejects_source_rows_above_limit(app, monkeypatch):
+    dataset_id, user_id = _seed(app)
+    client = _client(app, user_id)
+    path = f"/api/reports/data?dataset_id={dataset_id}&report_type=summary"
+
+    monkeypatch.setattr(web_routes, "MAX_REPORT_EXPORT_ROWS", 6)
+    within_limit = client.get(path)
+    assert within_limit.status_code == 200
+    assert within_limit.get_json()["metrics"]["revenue"] == 115
+
+    monkeypatch.setattr(web_routes, "MAX_REPORT_EXPORT_ROWS", 5)
+    over_limit = client.get(path)
+    assert over_limit.status_code == 413
+    error = over_limit.get_json()["error"]
+    assert "source rows" in error
+    assert "smaller dataset" in error
+    assert "not silently truncated" in error
+
+
 def test_csv_and_pdf_exports_cover_every_report_type_and_protect_csv_formulas(app):
     dataset_id, user_id = _seed(app)
     client = _client(app, user_id)
@@ -177,6 +198,94 @@ def test_csv_and_pdf_exports_cover_every_report_type_and_protect_csv_formulas(ap
         f"/api/reports/export.csv?dataset_id={dataset_id}&report_type=products"
     ).get_data(as_text=True)
     assert "'=Formula" in products_csv
+
+
+def test_report_exports_reject_datasets_above_source_row_limits(app, monkeypatch):
+    dataset_id, user_id = _seed(app)
+    client = _client(app, user_id)
+    monkeypatch.setattr(web_routes, "MAX_REPORT_EXPORT_ROWS", 5)
+    monkeypatch.setattr(web_routes, "MAX_PDF_SOURCE_ROWS", 5)
+    monkeypatch.setattr(web_routes, "MAX_EXCEL_EXPORT_ROWS", 5)
+    base = f"dataset_id={dataset_id}"
+
+    responses = [
+        client.get(f"/api/reports/export.csv?{base}"),
+        client.get(f"/api/reports/export.pdf?{base}"),
+        client.get(f"/api/reports/export.xlsx?{base}"),
+    ]
+
+    assert [response.status_code for response in responses] == [413, 413, 413]
+    assert all(
+        "not silently truncated" in response.get_json()["error"]
+        for response in responses
+    )
+
+
+def test_report_export_byte_limits_and_excel_temporary_file_cleanup(
+    app, monkeypatch
+):
+    dataset_id, user_id = _seed(app)
+    client = _client(app, user_id)
+    opened_streams = []
+    original_temporary_file = reporting.tempfile.TemporaryFile
+
+    def tracked_temporary_file(*args, **kwargs):
+        stream = original_temporary_file(*args, **kwargs)
+        opened_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(
+        reporting.tempfile,
+        "TemporaryFile",
+        tracked_temporary_file,
+    )
+    xlsx_path = f"/api/reports/export.xlsx?dataset_id={dataset_id}"
+    successful_excel = client.get(xlsx_path)
+    assert successful_excel.status_code == 200
+    assert opened_streams[-1].closed
+
+    monkeypatch.setattr(web_routes, "MAX_EXPORT_BYTES", 32)
+    csv_response = client.get(
+        f"/api/reports/export.csv?dataset_id={dataset_id}"
+    )
+    pdf_response = client.get(
+        f"/api/reports/export.pdf?dataset_id={dataset_id}"
+    )
+    excel_response = client.get(xlsx_path)
+
+    assert [csv_response.status_code, pdf_response.status_code, excel_response.status_code] == [
+        413,
+        413,
+        413,
+    ]
+    assert opened_streams[-1].closed
+    assert "response limit" in excel_response.get_json()["error"]
+
+
+def test_report_export_response_byte_limit_boundaries(app, monkeypatch):
+    dataset_id, user_id = _seed(app)
+    client = _client(app, user_id)
+    base = f"/api/reports/export.csv?dataset_id={dataset_id}"
+    paths = (
+        base,
+        f"/api/reports/export.pdf?dataset_id={dataset_id}",
+        f"/api/reports/export.xlsx?dataset_id={dataset_id}",
+    )
+
+    for path in paths:
+        monkeypatch.setattr(web_routes, "MAX_EXPORT_BYTES", reporting.MAX_EXPORT_BYTES)
+        baseline = client.get(path)
+        assert baseline.status_code == 200
+        byte_limit = len(baseline.data)
+
+        monkeypatch.setattr(web_routes, "MAX_EXPORT_BYTES", byte_limit)
+        exact_limit = client.get(path)
+        assert exact_limit.status_code == 200
+        assert len(exact_limit.data) == byte_limit
+
+        monkeypatch.setattr(web_routes, "MAX_EXPORT_BYTES", byte_limit - 1)
+        one_byte_over = client.get(path)
+        assert one_byte_over.status_code == 413
 
 
 def test_reports_reject_invalid_requests_unauthorized_and_synthetic_datasets(app):

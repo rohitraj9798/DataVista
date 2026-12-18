@@ -69,8 +69,11 @@ Gunicorn listener.
 
 ## Uploads, reports, and AI provider
 
-- HTTP 413: check Nginx request-body limits against the app's 10 MB limit; do
-  not raise either limit without reviewing parser/resource bounds.
+- HTTP 413 on uploads: the app limits request bodies to 4 MiB on Vercel and
+  10 MiB locally, reserving 64 KiB for multipart overhead. The displayed
+  per-file limit is lower. Choose a smaller file or reduce the selected data;
+  do not raise either limit without reviewing parser/resource bounds and the
+  hosting provider's own request limit.
 - Invalid CSV/XLSX: verify allowed fields, supported extension, workbook
   validity, row count, and workbook expansion limits. Do not retain or attach
   real customer files to diagnostic tickets.
