@@ -199,6 +199,23 @@ def create_app(test_config=None):
         MAX_CONTENT_LENGTH=upload_request_limit,
         UPLOAD_MAX_FILE_BYTES=upload_request_limit - _UPLOAD_MULTIPART_OVERHEAD,
         UPLOAD_MULTIPART_OVERHEAD_BYTES=_UPLOAD_MULTIPART_OVERHEAD,
+        DATAVISTA_R2_ACCOUNT_ID=os.environ.get("DATAVISTA_R2_ACCOUNT_ID"),
+        DATAVISTA_R2_BUCKET=os.environ.get("DATAVISTA_R2_BUCKET"),
+        DATAVISTA_R2_ACCESS_KEY_ID=os.environ.get("DATAVISTA_R2_ACCESS_KEY_ID"),
+        DATAVISTA_R2_SECRET_ACCESS_KEY=os.environ.get(
+            "DATAVISTA_R2_SECRET_ACCESS_KEY"
+        ),
+        DATAVISTA_R2_UPLOAD_URL_TTL_SECONDS=os.environ.get(
+            "DATAVISTA_R2_UPLOAD_URL_TTL_SECONDS", "300"
+        ),
+        DATAVISTA_R2_ENDPOINT_ORIGIN=None,
+        TEMP_UPLOADS_REQUIRED=is_vercel_deployment,
+        TEMP_UPLOAD_INITIATE_LIMIT=_environment_int(
+            "TEMP_UPLOAD_INITIATE_LIMIT", 10, 1, 100_000
+        ),
+        TEMP_UPLOAD_RATE_WINDOW_SECONDS=_environment_int(
+            "TEMP_UPLOAD_RATE_WINDOW_SECONDS", 600, 1, 604_800
+        ),
         AUTO_INIT_DB=False,
         DEBUG=_environment_bool("FLASK_DEBUG", default=False) and not is_production,
         **proxy_hops,
@@ -230,6 +247,33 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    app.config["DATAVISTA_R2_ENDPOINT_ORIGIN"] = None
+    from .object_storage import R2Configuration
+
+    r2_config_keys = (
+        "DATAVISTA_R2_ACCOUNT_ID",
+        "DATAVISTA_R2_BUCKET",
+        "DATAVISTA_R2_ACCESS_KEY_ID",
+        "DATAVISTA_R2_SECRET_ACCESS_KEY",
+        "DATAVISTA_R2_UPLOAD_URL_TTL_SECONDS",
+    )
+    r2_configuration_requested = (
+        is_vercel_deployment
+        or any(
+            app.config.get(key) not in (None, "")
+            for key in r2_config_keys[:-1]
+        )
+        or r2_config_keys[-1] in os.environ
+        or (
+            test_config is not None
+            and r2_config_keys[-1] in test_config
+        )
+    )
+    if r2_configuration_requested:
+        r2_configuration = R2Configuration.from_mapping(app.config)
+        app.config["DATAVISTA_R2_ENDPOINT_ORIGIN"] = (
+            r2_configuration.endpoint_origin
+        )
     if is_vercel_deployment:
         _validate_vercel_upload_config(app, upload_request_limit)
     if is_production:
@@ -388,7 +432,12 @@ def create_app(test_config=None):
             "font-src 'self' https://fonts.gstatic.com data:; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "script-src 'self' https://unpkg.com https://cdn.jsdelivr.net "
-            "https://cdnjs.cloudflare.com; connect-src 'self'",
+            "https://cdnjs.cloudflare.com; connect-src 'self'"
+            + (
+                f" {app.config['DATAVISTA_R2_ENDPOINT_ORIGIN']}"
+                if app.config["DATAVISTA_R2_ENDPOINT_ORIGIN"]
+                else ""
+            ),
         )
         return response
 

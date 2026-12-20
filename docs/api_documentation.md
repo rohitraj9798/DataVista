@@ -52,6 +52,9 @@ All pages below require an authenticated session unless otherwise noted.
 
 | Method | Path | Access | Purpose |
 |---|---|---|---|
+| `POST` | `/api/uploads/initiate` | Role-gated: admin, business_owner, data_analyst + CSRF | Validate early metadata, create a tenant-scoped upload record, and return a short-lived signed PUT URL. |
+| `POST` | `/api/uploads/validate` | Role-gated: admin, business_owner, data_analyst + CSRF | Accept only `upload_id`; verify actual size and contents, checksum, and return a parser-generated preview. |
+| `POST` | `/api/uploads/complete` | Role-gated: admin, business_owner, data_analyst + CSRF | Accept only `upload_id`; revalidate, transactionally import once, then delete the temporary object. |
 | `POST` | `/api/datasets/preview` | Role-gated: admin, business_owner, data_analyst | Validate and preview a supported upload without persisting its transaction rows. |
 | `POST` | `/api/datasets/import` | Role-gated: admin, business_owner, data_analyst | Validate and persist normalized rows, assigned to the authenticated company. |
 | `GET` | `/api/datasets/imports` | Authenticated | List the current company's recent import metadata. |
@@ -60,10 +63,23 @@ All pages below require an authenticated session unless otherwise noted.
 | `GET` | `/api/analytics/data?dataset_id=…` | Authenticated, tenant-owned dataset | Return filtered analytics; optional filters include `start`, `end`, `category`, `region`, and `payment_type`. |
 | `GET` | `/api/analytics/export.csv?dataset_id=…` | Authenticated, tenant-owned dataset | Download the filtered transaction export. |
 
-Uploads must be multipart form data with a `file` field. File type, content,
-size, row count, and workbook constraints are validated server-side. The upload
-file is not stored after processing. Import records and normalized rows are
-persisted under the authenticated company.
+The R2 workflow uses JSON initiation metadata (`filename`, `content_type`, and
+`size_bytes`), a direct browser `PUT`, then JSON `{ "upload_id": "…" }` calls
+to validate and complete. The object key and bucket are server-controlled.
+Declared size is only an early check. Completion performs a bounded download,
+computes SHA-256, runs the existing CSV/XLSX parser, and commits the dataset,
+rows, and `delete_pending` state together. Completion retries return the same
+dataset. Original objects are deleted after commit; failed deletion remains
+eligible for cleanup. The multipart routes remain for local development and
+are disabled on Vercel Preview/Production.
+
+The Cloudflare R2 bucket must remain private. Configure bucket CORS with exact
+application origins and only the required `PUT` method and `Content-Type`
+header; CORS is not authorization. A presigned URL is a short-lived bearer
+credential: anyone holding it can perform its signed operation until it
+expires, so do not log, persist in browser storage, or share it. The URL TTL is
+at most 300 seconds. See [production environment variables](production_environment_variables.md)
+for configuration and [cleanup operations](production_deployment.md#temporary-upload-cleanup).
 
 ## Reports
 

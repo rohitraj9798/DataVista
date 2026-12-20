@@ -406,12 +406,23 @@ class StoredObject(TenantScopedMixin, db.Model):
             "lifecycle_status",
             "expires_at",
         ),
+        db.Index(
+            "ix_stored_objects_processing_lease",
+            "lifecycle_status",
+            "processing_lease_expires_at",
+        ),
+        db.Index(
+            "ix_stored_objects_cleanup_reconciliation",
+            "lifecycle_status",
+            "cleanup_reconciled_at",
+            "deleted_at",
+        ),
     )
 
     _LIFECYCLE_TRANSITIONS = {
         "pending": frozenset({"uploaded", "delete_pending", "failed"}),
         "uploaded": frozenset({"processing", "delete_pending", "failed"}),
-        "processing": frozenset({"consumed", "delete_pending", "failed"}),
+        "processing": frozenset({"uploaded", "consumed", "delete_pending", "failed"}),
         "consumed": frozenset({"delete_pending"}),
         "delete_pending": frozenset({"deleted"}),
         "failed": frozenset({"delete_pending"}),
@@ -456,6 +467,11 @@ class StoredObject(TenantScopedMixin, db.Model):
     verified_content_type = db.Column(db.String(127))
     verified_size_bytes = db.Column(db.BigInteger)
     checksum_sha256 = db.Column(db.String(64))
+    processing_claim_id = db.Column(db.String(36))
+    processing_lease_expires_at = db.Column(UTCDateTime())
+    processing_attempts = db.Column(
+        db.Integer, nullable=False, default=0, server_default="0"
+    )
     created_at = db.Column(
         UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -463,6 +479,7 @@ class StoredObject(TenantScopedMixin, db.Model):
     upload_completed_at = db.Column(UTCDateTime())
     import_completed_at = db.Column(UTCDateTime())
     deleted_at = db.Column(UTCDateTime())
+    cleanup_reconciled_at = db.Column(UTCDateTime())
 
     @validates("object_key")
     def _validate_object_key(self, key, value):
@@ -524,6 +541,12 @@ class StoredObject(TenantScopedMixin, db.Model):
             )
         return value.lower()
 
+    @validates("processing_attempts")
+    def _validate_processing_attempts(self, key, value):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("The processing attempt count must be a non-negative integer.")
+        return value
+
     @validates("lifecycle_status")
     def _validate_lifecycle_status(self, key, value):
         if value not in self._LIFECYCLE_TRANSITIONS:
@@ -563,6 +586,9 @@ class StoredObject(TenantScopedMixin, db.Model):
             self.import_completed_at = timestamp
         elif lifecycle_status == "deleted":
             self.deleted_at = timestamp
+        if lifecycle_status != "processing":
+            self.processing_claim_id = None
+            self.processing_lease_expires_at = None
 
 
 class ImportedSale(TenantScopedMixin, db.Model):

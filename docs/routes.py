@@ -74,8 +74,16 @@ from datavista.models import (
     ErrorEvent,
     ImportedSale,
     Order,
+    StoredObject,
     Subscription,
     User,
+)
+from datavista.object_storage import (
+    ObjectNotFound,
+    ObjectStorageError,
+    ObjectTooLarge,
+    StorageConfigurationError,
+    get_object_storage,
 )
 from datavista.reporting import (
     REPORT_TYPES,
@@ -83,6 +91,17 @@ from datavista.reporting import (
     build_report,
     report_csv,
     report_pdf,
+)
+from datavista.temporary_uploads import (
+    TemporaryUploadError,
+    claim_upload,
+    delete_pending_object,
+    mark_delete_pending,
+    presign_bounded_put,
+    read_bounded_object,
+    release_claim,
+    utcnow,
+    validate_upload_metadata,
 )
 
 web = Blueprint("web", __name__)
@@ -688,6 +707,64 @@ def _optional_text(value):
     return value or None
 
 
+def _create_dataset_records(prepared, filename, company_id):
+    dataset = DatasetImport(
+        company_id=company_id,
+        dataset_name=f"CSV upload: {filename}"[:160],
+        original_filename=filename,
+        dataset_type="csv",
+        status="completed",
+        is_synthetic=False,
+        records_imported=len(prepared.frame),
+        quality_score=prepared.quality_score,
+        quality_report=prepared.quality_report,
+    )
+    db.session.add(dataset)
+    db.session.flush()
+    rows = []
+    for row in prepared.frame.itertuples(index=False):
+        optional_number = lambda value: None if pd.isna(value) else float(value)
+        rows.append(
+            {
+                "company_id": company_id,
+                "dataset_import_id": dataset.id,
+                "source_row": int(row.source_row),
+                "order_key": str(row.order_id),
+                "customer_key": _optional_text(row.customer_id),
+                "order_date": row.order_date,
+                "product_key": str(row.product_key),
+                "product_name": str(row.product_name),
+                "category": _optional_text(row.category),
+                "region": _optional_text(row.region),
+                "city": _optional_text(row.city),
+                "state": _optional_text(row.state),
+                "status": str(row.status),
+                "payment_type": _optional_text(row.payment_type),
+                "quantity": int(row.quantity),
+                "unit_price": float(row.unit_price),
+                "unit_cost": optional_number(row.unit_cost),
+                "discount_amount": optional_number(row.discount_amount),
+                "shipping_fee": optional_number(row.shipping_fee),
+                "revenue": float(row.revenue),
+                "profit": optional_number(row.profit),
+                "order_month": str(row.order_month),
+                "order_year": int(row.order_year),
+            }
+        )
+    db.session.execute(ImportedSale.__table__.insert(), rows)
+    record_audit(
+        "dataset.import.completed",
+        "dataset_import",
+        dataset.id,
+        details={
+            "filename": filename,
+            "records_imported": dataset.records_imported,
+            "quality_score": dataset.quality_score,
+        },
+    )
+    return dataset
+
+
 @web.get("/data-import")
 @login_required
 def data_import():
@@ -1290,6 +1367,8 @@ def export_analytics_csv():
 @login_required
 @role_required("admin", "business_owner", "data_analyst")
 def preview_dataset():
+    if current_app.config["TEMP_UPLOADS_REQUIRED"]:
+        return jsonify(error="Use the temporary upload workflow for file imports."), 410
     filename = secure_filename(request.files.get("file").filename or "") if request.files.get("file") else ""
     try:
         filename, content = _read_tabular_upload()
@@ -1305,6 +1384,8 @@ def preview_dataset():
 @login_required
 @role_required("admin", "business_owner", "data_analyst")
 def import_dataset():
+    if current_app.config["TEMP_UPLOADS_REQUIRED"]:
+        return jsonify(error="Use the temporary upload workflow for file imports."), 410
     upload = request.files.get("file")
     filename = secure_filename(upload.filename or "") if upload else ""
     try:
@@ -1322,60 +1403,9 @@ def import_dataset():
     if limit_error:
         return jsonify(error=limit_error), 402
 
-    dataset = DatasetImport(
-        company_id=g.current_user.company_id,
-        dataset_name=f"CSV upload: {filename}"[:160],
-        original_filename=filename,
-        dataset_type="csv",
-        status="completed",
-        is_synthetic=False,
-        records_imported=len(prepared.frame),
-        quality_score=prepared.quality_score,
-        quality_report=prepared.quality_report,
-    )
     try:
-        db.session.add(dataset)
-        db.session.flush()
-        rows = []
-        for row in prepared.frame.itertuples(index=False):
-            optional_number = lambda value: None if pd.isna(value) else float(value)
-            rows.append(
-                {
-                    "company_id": g.current_user.company_id,
-                    "dataset_import_id": dataset.id,
-                    "source_row": int(row.source_row),
-                    "order_key": str(row.order_id),
-                    "customer_key": _optional_text(row.customer_id),
-                    "order_date": row.order_date,
-                    "product_key": str(row.product_key),
-                    "product_name": str(row.product_name),
-                    "category": _optional_text(row.category),
-                    "region": _optional_text(row.region),
-                    "city": _optional_text(row.city),
-                    "state": _optional_text(row.state),
-                    "status": str(row.status),
-                    "payment_type": _optional_text(row.payment_type),
-                    "quantity": int(row.quantity),
-                    "unit_price": float(row.unit_price),
-                    "unit_cost": optional_number(row.unit_cost),
-                    "discount_amount": optional_number(row.discount_amount),
-                    "shipping_fee": optional_number(row.shipping_fee),
-                    "revenue": float(row.revenue),
-                    "profit": optional_number(row.profit),
-                    "order_month": str(row.order_month),
-                    "order_year": int(row.order_year),
-                }
-            )
-        db.session.execute(ImportedSale.__table__.insert(), rows)
-        record_audit(
-            "dataset.import.completed",
-            "dataset_import",
-            dataset.id,
-            details={
-                "filename": filename,
-                "records_imported": dataset.records_imported,
-                "quality_score": dataset.quality_score,
-            },
+        dataset = _create_dataset_records(
+            prepared, filename, g.current_user.company_id
         )
         db.session.commit()
     except SQLAlchemyError:
@@ -1391,6 +1421,300 @@ def import_dataset():
         records_imported=dataset.records_imported,
         quality_score=dataset.quality_score,
         quality_report=dataset.quality_report,
+    ), 201
+
+
+def _upload_json_id(payload):
+    if not isinstance(payload, dict) or set(payload) != {"upload_id"}:
+        raise TemporaryUploadError(
+            "Send only the temporary upload record ID.", 400, "invalid_upload_request"
+        )
+    upload_id = payload.get("upload_id")
+    if not isinstance(upload_id, str) or not re.fullmatch(
+        r"[0-9a-fA-F-]{36}", upload_id
+    ):
+        raise TemporaryUploadError(
+            "The temporary upload record ID is invalid.", 400, "invalid_upload_id"
+        )
+    return upload_id
+
+
+def _owned_upload(upload_id):
+    return StoredObject.query.filter_by(
+        id=upload_id,
+        company_id=g.current_user.company_id,
+    ).first()
+
+
+def _storage_or_response():
+    try:
+        return get_object_storage(), None
+    except StorageConfigurationError:
+        return None, (jsonify(error="Temporary uploads are not configured."), 503)
+
+
+def _discard_upload(record, storage):
+    if record.lifecycle_status == "failed":
+        record.transition_to("delete_pending", at=utcnow())
+        db.session.commit()
+    else:
+        mark_delete_pending(record)
+    delete_pending_object(record.id, record.company_id, storage)
+
+
+def _validated_upload_bytes(record, storage):
+    try:
+        content = read_bounded_object(
+            storage,
+            record.object_key,
+            current_app.config["UPLOAD_MAX_FILE_BYTES"],
+        )
+    except ObjectTooLarge:
+        _discard_upload(record, storage)
+        raise TemporaryUploadError(
+            "The uploaded file exceeds the configured maximum file size.",
+            413,
+            "uploaded_object_too_large",
+        )
+    except ObjectNotFound as error:
+        raise TemporaryUploadError(
+            "The uploaded file was not found. Upload it before continuing.",
+            400,
+            "uploaded_object_missing",
+        ) from error
+    except ObjectStorageError as error:
+        raise TemporaryUploadError(
+            "Temporary storage could not be reached. Please try again.",
+            503,
+            "storage_unavailable",
+        ) from error
+    checksum = hashlib.sha256(content).hexdigest()
+    if record.lifecycle_status == "uploaded" and (
+        len(content) != record.verified_size_bytes
+        or checksum != record.checksum_sha256
+    ):
+        _discard_upload(record, storage)
+        raise TemporaryUploadError(
+            "The uploaded file changed after validation. Start a new upload.",
+            400,
+            "upload_checksum_mismatch",
+        )
+    return content, checksum
+
+
+@web.post("/api/uploads/initiate")
+@login_required
+@role_required("admin", "business_owner", "data_analyst")
+def initiate_temporary_upload():
+    retry_after = consume_rate_limits(
+        [
+            (
+                f"temporary-upload:company:{g.current_user.company_id}:user:{g.current_user.id}",
+                current_app.config["TEMP_UPLOAD_INITIATE_LIMIT"],
+                current_app.config["TEMP_UPLOAD_RATE_WINDOW_SECONDS"],
+            ),
+            (
+                f"temporary-upload:ip:{_client_address()}",
+                current_app.config["TEMP_UPLOAD_INITIATE_LIMIT"] * 3,
+                current_app.config["TEMP_UPLOAD_RATE_WINDOW_SECONDS"],
+            ),
+        ]
+    )
+    if retry_after:
+        return (
+            jsonify(error="Too many upload requests. Please try again later."),
+            429,
+            _rate_limit_headers(retry_after),
+        )
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) != {
+        "filename",
+        "content_type",
+        "size_bytes",
+    }:
+        return jsonify(error="Send filename, content_type, and size_bytes."), 400
+    try:
+        metadata = validate_upload_metadata(
+            payload["filename"],
+            payload["content_type"],
+            payload["size_bytes"],
+            current_app.config["UPLOAD_MAX_FILE_BYTES"],
+        )
+    except TemporaryUploadError as error:
+        return jsonify(error=error.message), error.status
+
+    storage, failure = _storage_or_response()
+    if failure:
+        return failure
+    now = utcnow()
+    record = StoredObject(
+        company_id=g.current_user.company_id,
+        created_by_user_id=g.current_user.id,
+        original_filename=metadata.filename,
+        expires_at=now + dt.timedelta(minutes=15),
+    )
+    db.session.add(record)
+    db.session.commit()
+    try:
+        signed = presign_bounded_put(
+            storage,
+            record.object_key,
+            metadata.content_type,
+            metadata.declared_size,
+            current_app.config["UPLOAD_MAX_FILE_BYTES"],
+        )
+    except ObjectStorageError:
+        mark_delete_pending(record)
+        delete_pending_object(record.id, record.company_id, storage)
+        current_app.logger.warning(
+            "temporary_upload_presign_failed",
+            extra={"stored_object_id": record.id, "company_id": record.company_id},
+        )
+        return jsonify(error="Temporary upload could not be started. Please retry."), 503
+    return jsonify(
+        upload_id=record.id,
+        upload_url=signed.url,
+        headers=signed.headers,
+        expires_at=signed.expires_at.isoformat(),
+        maximum_file_size=current_app.config["UPLOAD_MAX_FILE_BYTES"],
+    ), 201
+
+
+@web.post("/api/uploads/validate")
+@login_required
+@role_required("admin", "business_owner", "data_analyst")
+def validate_temporary_upload():
+    try:
+        upload_id = _upload_json_id(request.get_json(silent=True))
+    except TemporaryUploadError as error:
+        return jsonify(error=error.message), error.status
+    record = _owned_upload(upload_id)
+    if record is None:
+        return jsonify(error="Temporary upload not found."), 404
+    if record.lifecycle_status not in {"pending", "uploaded"}:
+        return jsonify(error="This temporary upload cannot be validated."), 409
+    storage, failure = _storage_or_response()
+    if failure:
+        return failure
+    if record.expires_at <= utcnow():
+        _discard_upload(record, storage)
+        return jsonify(error="The upload expired. Choose the file and start again."), 410
+    try:
+        content, checksum = _validated_upload_bytes(record, storage)
+        prepared = prepare_upload(content, record.original_filename)
+    except TemporaryUploadError as error:
+        return jsonify(error=error.message), error.status
+    except CSVValidationError as error:
+        _discard_upload(record, storage)
+        return jsonify(error=str(error)), 400
+    if record.lifecycle_status == "pending":
+        record.verified_size_bytes = len(content)
+        record.checksum_sha256 = checksum
+        record.verified_content_type = (
+            "text/csv"
+            if record.original_filename.lower().endswith(".csv")
+            else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        record.transition_to("uploaded", at=utcnow())
+        db.session.commit()
+    preview = preview_payload(prepared)
+    preview["upload_id"] = record.id
+    return jsonify(preview)
+
+
+@web.post("/api/uploads/complete")
+@login_required
+@role_required("admin", "business_owner", "data_analyst")
+def complete_temporary_upload():
+    try:
+        upload_id = _upload_json_id(request.get_json(silent=True))
+    except TemporaryUploadError as error:
+        return jsonify(error=error.message), error.status
+    record = _owned_upload(upload_id)
+    if record is None:
+        return jsonify(error="Temporary upload not found."), 404
+    if record.dataset_import_id is not None:
+        dataset = DatasetImport.query.filter_by(
+            id=record.dataset_import_id,
+            company_id=g.current_user.company_id,
+        ).first()
+        if dataset is not None:
+            return jsonify(
+                import_id=dataset.id,
+                status=dataset.status,
+                records_imported=dataset.records_imported,
+                quality_score=dataset.quality_score,
+                quality_report=dataset.quality_report,
+                cleanup_pending=record.lifecycle_status != "deleted",
+            )
+    if record.lifecycle_status != "uploaded" or record.expires_at <= utcnow():
+        return jsonify(error="This upload is not ready to import. Validate it again or start over."), 409
+    storage, failure = _storage_or_response()
+    if failure:
+        return failure
+    claimed, claim_id = claim_upload(upload_id, g.current_user.company_id)
+    if claimed is None:
+        current = _owned_upload(upload_id)
+        if current and current.dataset_import_id:
+            return complete_temporary_upload()
+        return jsonify(error="This upload is already being processed or is no longer available."), 409
+
+    try:
+        content, checksum = _validated_upload_bytes(claimed, storage)
+        if len(content) != claimed.verified_size_bytes or checksum != claimed.checksum_sha256:
+            _discard_upload(claimed, storage)
+            return jsonify(error="The uploaded file changed after validation. Start a new upload."), 400
+        prepared = prepare_upload(content, claimed.original_filename)
+    except TemporaryUploadError as error:
+        release_claim(claimed.id, claim_id)
+        return jsonify(error=error.message), error.status
+    except CSVValidationError as error:
+        _discard_upload(claimed, storage)
+        return jsonify(error=str(error)), 400
+
+    from datavista.billing import import_limit_error
+
+    limit_error = import_limit_error(g.current_user.company_id, len(prepared.frame))
+    if limit_error:
+        release_claim(claimed.id, claim_id)
+        return jsonify(error=limit_error), 402
+
+    try:
+        current = db.session.execute(
+            db.select(StoredObject)
+            .where(
+                StoredObject.id == claimed.id,
+                StoredObject.company_id == g.current_user.company_id,
+                StoredObject.lifecycle_status == "processing",
+                StoredObject.processing_claim_id == claim_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if current is None:
+            db.session.rollback()
+            return jsonify(error="This upload claim expired. Please retry."), 409
+        dataset = _create_dataset_records(
+            prepared, claimed.original_filename, g.current_user.company_id
+        )
+        current.dataset_import_id = dataset.id
+        current.import_completed_at = utcnow()
+        current.transition_to("delete_pending", at=utcnow())
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        release_claim(claimed.id, claim_id)
+        return jsonify(error="The database rejected the import. No transaction rows were saved."), 500
+
+    deleted = delete_pending_object(
+        claimed.id, g.current_user.company_id, storage
+    )
+    return jsonify(
+        import_id=dataset.id,
+        status=dataset.status,
+        records_imported=dataset.records_imported,
+        quality_score=dataset.quality_score,
+        quality_report=dataset.quality_report,
+        cleanup_pending=not deleted,
     ), 201
 
 

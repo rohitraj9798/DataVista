@@ -14,6 +14,8 @@ from .extensions import db
 _REVISION = "20261214_saas_tenant_foundation"
 _INTEGRITY_REVISION = "20261215_tenant_integrity_constraints"
 _OBJECT_METADATA_REVISION = "20261218_temporary_object_metadata"
+_OBJECT_PROCESSING_REVISION = "20261220_temporary_object_processing"
+_OBJECT_RECONCILIATION_REVISION = "20261220_temporary_object_reconciliation"
 _ADDITIONAL_TENANT_TABLES = ("stored_objects",)
 _TENANT_TABLES = (
     "users",
@@ -1001,6 +1003,86 @@ def _upgrade_stored_object_metadata_schema(engine):
             )
 
 
+def _upgrade_stored_object_processing_schema(engine):
+    with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if "stored_objects" not in tables or "schema_migrations" not in tables:
+            raise RuntimeError(
+                "Temporary object processing migration requires stored_objects "
+                "and schema_migrations."
+            )
+        columns = _column_names(connection, "stored_objects")
+        if "processing_lease_expires_at" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE stored_objects "
+                "ADD COLUMN processing_lease_expires_at DATETIME"
+            )
+        if "processing_claim_id" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE stored_objects ADD COLUMN processing_claim_id VARCHAR(36)"
+            )
+        if "processing_attempts" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE stored_objects "
+                "ADD COLUMN processing_attempts INTEGER NOT NULL DEFAULT 0"
+            )
+        indexes = {
+            index["name"] for index in inspect(connection).get_indexes("stored_objects")
+        }
+        if "ix_stored_objects_processing_lease" not in indexes:
+            connection.exec_driver_sql(
+                "CREATE INDEX ix_stored_objects_processing_lease "
+                "ON stored_objects (lifecycle_status, processing_lease_expires_at)"
+            )
+        applied = connection.execute(
+            text("SELECT 1 FROM schema_migrations WHERE revision = :revision"),
+            {"revision": _OBJECT_PROCESSING_REVISION},
+        ).first()
+        if not applied:
+            connection.execute(
+                text(
+                    "INSERT INTO schema_migrations (revision, applied_at) "
+                    "VALUES (:revision, CURRENT_TIMESTAMP)"
+                ),
+                {"revision": _OBJECT_PROCESSING_REVISION},
+            )
+
+
+def _upgrade_stored_object_reconciliation_schema(engine):
+    with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if "stored_objects" not in tables or "schema_migrations" not in tables:
+            raise RuntimeError(
+                "Temporary object reconciliation migration requires stored_objects "
+                "and schema_migrations."
+            )
+        if "cleanup_reconciled_at" not in _column_names(connection, "stored_objects"):
+            connection.exec_driver_sql(
+                "ALTER TABLE stored_objects ADD COLUMN cleanup_reconciled_at DATETIME"
+            )
+        indexes = {
+            index["name"] for index in inspect(connection).get_indexes("stored_objects")
+        }
+        if "ix_stored_objects_cleanup_reconciliation" not in indexes:
+            connection.exec_driver_sql(
+                "CREATE INDEX ix_stored_objects_cleanup_reconciliation "
+                "ON stored_objects "
+                "(lifecycle_status, cleanup_reconciled_at, deleted_at)"
+            )
+        applied = connection.execute(
+            text("SELECT 1 FROM schema_migrations WHERE revision = :revision"),
+            {"revision": _OBJECT_RECONCILIATION_REVISION},
+        ).first()
+        if not applied:
+            connection.execute(
+                text(
+                    "INSERT INTO schema_migrations (revision, applied_at) "
+                    "VALUES (:revision, CURRENT_TIMESTAMP)"
+                ),
+                {"revision": _OBJECT_RECONCILIATION_REVISION},
+            )
+
+
 def upgrade_tenant_schema(engine):
     """Apply the tenant foundation once and assign pre-existing rows to a legacy tenant."""
     dialect = engine.dialect.name
@@ -1129,3 +1211,5 @@ def upgrade_tenant_schema(engine):
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
             connection.commit()
     _upgrade_stored_object_metadata_schema(engine)
+    _upgrade_stored_object_processing_schema(engine)
+    _upgrade_stored_object_reconciliation_schema(engine)

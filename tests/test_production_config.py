@@ -17,6 +17,11 @@ _ENVIRONMENT_SETTINGS = (
     "SECRET_KEY",
     "DATABASE_URL",
     "VERCEL_ENV",
+    "DATAVISTA_R2_ACCOUNT_ID",
+    "DATAVISTA_R2_BUCKET",
+    "DATAVISTA_R2_ACCESS_KEY_ID",
+    "DATAVISTA_R2_SECRET_ACCESS_KEY",
+    "DATAVISTA_R2_UPLOAD_URL_TTL_SECONDS",
     "FLASK_DEBUG",
     "SEED_DEMO_DATA",
     "SESSION_COOKIE_SECURE",
@@ -87,6 +92,23 @@ def test_valid_production_secret_and_secure_defaults(monkeypatch):
     assert app.config["SESSION_COOKIE_HTTPONLY"] is True
     assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
     assert app.config["AUTO_INIT_DB"] is False
+
+
+def test_csp_allows_only_the_validated_r2_endpoint(monkeypatch):
+    _isolate_environment(monkeypatch, "development")
+    monkeypatch.setenv("DATAVISTA_R2_ACCOUNT_ID", "0123456789abcdef0123456789abcdef")
+    monkeypatch.setenv("DATAVISTA_R2_BUCKET", "datavista-private")
+    monkeypatch.setenv("DATAVISTA_R2_ACCESS_KEY_ID", "fake-access-key")
+    monkeypatch.setenv("DATAVISTA_R2_SECRET_ACCESS_KEY", "fake-secret-value")
+    app = create_app()
+
+    response = app.test_client().get("/")
+    policy = response.headers["Content-Security-Policy"]
+    assert (
+        "connect-src 'self' "
+        "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+    ) in policy
+    assert "*" not in policy
 
 
 def test_production_forces_safe_settings_even_if_overridden(monkeypatch):
@@ -306,10 +328,29 @@ def _isolate_vercel_environment(monkeypatch, vercel_environment, database_url=No
     _isolate_environment(monkeypatch, datavista_environment)
     monkeypatch.setenv("VERCEL_ENV", vercel_environment)
     monkeypatch.setenv("SECRET_KEY", _valid_secret())
+    monkeypatch.setenv("DATAVISTA_R2_ACCOUNT_ID", "0123456789abcdef0123456789abcdef")
+    monkeypatch.setenv("DATAVISTA_R2_BUCKET", "datavista-test-bucket")
+    monkeypatch.setenv("DATAVISTA_R2_ACCESS_KEY_ID", "TESTACCESSKEYID")
+    monkeypatch.setenv(
+        "DATAVISTA_R2_SECRET_ACCESS_KEY", "not-a-real-test-secret-value"
+    )
     if database_url is None:
         monkeypatch.delenv("DATABASE_URL", raising=False)
     else:
         monkeypatch.setenv("DATABASE_URL", database_url)
+
+
+@pytest.mark.parametrize("vercel_environment", ["production", "preview"])
+def test_vercel_deployments_require_complete_r2_configuration(
+    monkeypatch, vercel_environment
+):
+    _isolate_vercel_environment(
+        monkeypatch, vercel_environment, "postgresql+psycopg://localhost/test"
+    )
+    monkeypatch.delenv("DATAVISTA_R2_SECRET_ACCESS_KEY")
+
+    with pytest.raises(RuntimeError, match="not configured safely"):
+        create_app()
 
 
 @pytest.mark.parametrize("vercel_environment", ["production", "preview"])

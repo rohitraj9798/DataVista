@@ -19,8 +19,12 @@ flowchart LR
     ORM --> DB[(SQLite)]
     Services -. optional: question + fixed plan instructions .-> Provider[Configured HTTPS OpenAI-compatible provider]
     Provider -. structured candidate plan .-> Services
-    Import[CSV/XLSX upload] --> Validate[Bounded parsing, validation, normalization]
+    Browser -->|Authenticated initiation / validation / completion| UploadAPI[Temporary upload API]
+    UploadAPI -->|Short-lived signed PUT| PrivateR2[(Private Cloudflare R2 temporary bucket)]
+    PrivateR2 -->|Bounded GET + server SHA-256| Validate[Bounded parsing, validation, normalization]
     Validate --> Tenant
+    Tenant -->|Dataset + delete_pending in one transaction| ORM
+    UploadAPI -->|Delete after commit; retry via cleanup CLI| PrivateR2
     CDN[Third-party CDN assets where used] --> Browser
 ```
 
@@ -41,9 +45,15 @@ sent to that provider.
    writes flush, tenant checks assign or verify the company and validate related
    records. Composite foreign keys add a database-level barrier against
    cross-company relationships.
-4. Upload routes check file requirements, parse and normalize records, and save
-   the dataset metadata plus rows in a transaction. The uploaded file itself is
-   not retained.
+4. Local upload routes keep their bounded multipart behavior. On Vercel
+   Preview/Production, the browser instead uploads directly to a private R2
+   temporary bucket using a short-lived server-signed URL. Completion checks
+   actual size, bounded-downloads the object, hashes and parses its contents,
+   then saves dataset metadata, normalized rows, and `delete_pending` together.
+   The object is deleted only after that transaction commits. A bounded cleanup
+   CLI retries deletion and expires abandoned records. It also periodically
+   sweeps deleted records to remove an object recreated by replay of a
+   presigned URL.
 5. Analytics and report services read the selected tenant-owned dataset.
    Financial summaries preserve missing values instead of treating unavailable
    COGS/profit as zero.
@@ -63,6 +73,7 @@ sent to that provider.
 | `datavista/__init__.py` | Application factory, configuration validation, CSRF, error handling, SQLite connection setup, and route registration. |
 | `docs/routes.py` | Authentication, tenant/user management, imports, dashboard, analytics, reports, ML, AI, and health endpoints. |
 | `datavista/models.py` | SQLAlchemy entities, tenant ownership columns, constraints, and ORM relationships. |
+| `datavista/object_storage.py`, `datavista/temporary_uploads.py` | Injectable S3-compatible R2 adapter, safe upload lifecycle, processing claims, and bounded cleanup. |
 | `datavista/tenancy.py` | Request-company resolution, ORM query scoping, write checks, and related-record ownership checks. |
 | `datavista/analytics.py`, `datavista/executive_dashboard.py`, `datavista/financials.py` | Normalized dataset reads, dashboard metrics, and financial completeness rules. |
 | `datavista/reporting.py` | CSV, PDF, and Excel report generation. |
@@ -76,6 +87,12 @@ sent to that provider.
 
 - Browser input is untrusted. Upload parsing, route schemas, query-plan
   validation, and role checks are server-side.
+- R2 holds temporary uploads only, never reports or exports. Tenant-scoped
+  record IDs authorize server operations; object keys and bucket names are
+  server-controlled. Presigned URLs bind the declared content length and are
+  short-lived bearer credentials; recurring cleanup sweeps handle replay after
+  the initial object deletion. CORS must use exact application origins but is
+  not authorization.
 - Session identity determines company scope; a client-supplied company ID does
   not select another tenant.
 - CSRF protection applies to browser state-changing requests.

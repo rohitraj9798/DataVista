@@ -34,7 +34,7 @@
 
     <section class="panel glass-panel import-card">
       <div class="panel-heading">
-        <div><h2>Upload and preview</h2><p>CSV or Excel (.xlsx) · up to {{ upload_max_size }} per file, 100,000 rows, and 50 MiB uncompressed workbook data · no raw file is retained</p></div>
+        <div><h2>Upload and preview</h2><p>CSV or Excel (.xlsx) · up to {{ upload_max_size }} per file, 100,000 rows, and 50 MiB uncompressed workbook data · original upload is deleted after import</p></div>
         <span class="feature-icon violet"><i data-lucide="file-up"></i></span>
       </div>
       <div class="import-contract">
@@ -42,7 +42,7 @@
         <span><code>order_id</code>, <code>order_date</code>, <code>quantity</code>, <code>unit_price</code>, and either <code>product_id</code> or <code>product_name</code>.</span>
         <span>Optional fields: <code>customer_id</code>, <code>category</code>, <code>region</code>, <code>status</code>, <code>payment_type</code>, and <code>unit_cost</code>. Common aliases such as <code>date</code>, <code>qty</code>, and <code>price</code> are recognized.</span>
       </div>
-      <form id="csv-upload-form" class="upload-form">
+      <form id="csv-upload-form" class="upload-form" data-upload-mode="{{ 'temporary' if config.get('TEMP_UPLOADS_REQUIRED') or config.get('DATAVISTA_R2_ENDPOINT_ORIGIN') else 'local' }}">
         <label for="csv-file">Transaction file</label>
         <input id="csv-file" name="file" type="file" data-max-bytes="{{ upload_max_bytes }}" data-max-size="{{ upload_max_size }}" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
         <div class="upload-actions">

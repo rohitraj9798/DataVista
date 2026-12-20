@@ -151,9 +151,10 @@ recovery procedures remain unimplemented and require separate validation.
 - `/health` performs a lightweight database availability check and returns
   `503` if unavailable. It is not a complete readiness, migration, or dependency
   health check.
-- Upload handling is bounded by the configured request, row, and workbook-size
-  limits; uploaded source files are not retained. These limits are not a
-  substitute for host-level request limits and monitoring.
+- Upload handling is bounded by the configured request, file, row, and
+  workbook-size limits. Local multipart uploads are not retained after their
+  request; R2 uploads are temporary and deleted after the dataset transaction.
+  These limits are not a substitute for host-level request limits and monitoring.
 - The optional LLM provider is disabled when `LLM_API_KEY` is empty. A remote
   endpoint must use HTTPS. Review provider privacy, retention, region, and
   contractual terms before enabling it.
@@ -194,6 +195,44 @@ initialization and tenant diagnostics before restarting workers. Automated
 drills must use an isolated copy and must never overwrite the live database.
 Encryption, off-site replication, monitoring, RPO/RTO approval, and MySQL
 recovery remain operational work.
+
+## Temporary upload cleanup
+
+The scheduler-independent cleanup service handles expired pending/uploads,
+expired processing leases, objects whose deletion is pending, and a final
+deletion sweep for already-deleted records after the maximum presigned URL
+lifetime plus a one-minute grace period. This removes objects recreated by
+replay, including late-finishing requests. Successful sweeps are repeated no
+more than hourly, and failures remain retryable. It processes at most 500
+records per invocation and logs only status and record/tenant IDs. Run a dry-run
+first:
+
+```bash
+python -m scripts.cleanup_temporary_uploads --batch-size 50
+```
+
+Apply deletions only after reviewing the dry-run:
+
+```bash
+python -m scripts.cleanup_temporary_uploads --batch-size 50 --execute
+```
+
+The command uses the configured local application database and private R2
+settings; it does not initialize or migrate the database. Schedule it later
+with an approved platform scheduler or a protected system timer, using separate
+Preview and Production settings. No Vercel Cron or other scheduler is
+configured by this change. Ensure CLI output and logs remain private. Cleanup
+and deletion retries are idempotent, but a delayed scheduler means abandoned
+objects can remain past their expiry.
+
+Bucket CORS must list exact app origins and allow only the required `PUT` and
+`Content-Type`; CORS is not authorization. The private bucket and short-lived
+presigned PUT URL are additional controls, not proof of uploader identity once
+a URL is leaked. The implementation has only fake-storage tests: no Cloudflare
+connectivity, bucket policy, CORS rule, credential, or production workload was
+validated. Presigned PUT URLs are replayable bearer credentials until expiry;
+cleanup's recurring delayed sweep is the recovery control for post-delete
+replay. It only runs when the CLI is invoked; no scheduler is configured.
 
 ## Readiness decision
 

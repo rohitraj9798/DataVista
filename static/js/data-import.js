@@ -5,10 +5,13 @@
   const fileInput = document.getElementById("csv-file");
   const previewButton = document.getElementById("preview-csv");
   const importButton = document.getElementById("import-csv");
+  const temporaryUploadMode = form.dataset.uploadMode === "temporary";
   const alert = document.getElementById("upload-alert");
   const preview = document.getElementById("csv-preview");
   const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
   let previewReady = false;
+  let activeUploadId = null;
+  let requestInProgress = false;
 
   const setAlert = (message, isError = false) => {
     alert.hidden = !message;
@@ -69,15 +72,25 @@
     previewReady = true;
   };
 
+  const postJSON = async (endpoint, payload) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || "The request could not be completed.");
+    }
+    return data;
+  };
+
   const postFile = async (endpoint) => {
     const file = fileInput.files?.[0];
     if (!file) throw new Error("Choose a CSV or Excel (.xlsx) file first.");
-    const maxBytes = Number(fileInput.dataset.maxBytes);
-    if (Number.isFinite(maxBytes) && maxBytes > 0 && file.size > maxBytes) {
-      throw new Error(
-        `This file is larger than ${fileInput.dataset.maxSize}. Choose a smaller file.`,
-      );
-    }
     const payload = new FormData();
     payload.append("file", file);
     const response = await fetch(endpoint, {
@@ -85,48 +98,133 @@
       headers: { "X-CSRFToken": csrfToken },
       body: payload,
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "The request could not be completed.");
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || "The request could not be completed.");
+    }
     return data;
+  };
+
+  const expectedContentType = (file) =>
+    file.name.toLowerCase().endsWith(".xlsx")
+      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      : "text/csv";
+
+  const putFile = (file, upload) =>
+    new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("PUT", upload.upload_url);
+      request.timeout = 240000;
+      Object.entries(upload.headers).forEach(([name, value]) => {
+        request.setRequestHeader(name, value);
+      });
+      request.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable) {
+          setAlert(`Uploading your file… ${Math.round((event.loaded / event.total) * 100)}%`);
+        } else {
+          setAlert("Uploading your file…");
+        }
+      });
+      request.addEventListener("load", () => {
+        if (request.status >= 200 && request.status < 300) {
+          resolve();
+        } else {
+          reject(Object.assign(new Error("Direct upload failed."), { status: request.status }));
+        }
+      });
+      request.addEventListener("error", () => reject(new Error("Could not reach temporary storage. Check the bucket CORS configuration and retry.")));
+      request.addEventListener("timeout", () => reject(new Error("The direct upload timed out. Start a new upload and retry.")));
+      request.send(file);
+    });
+
+  const initiateAndUpload = async (file, allowExpiredRetry = true) => {
+    const upload = await postJSON("/api/uploads/initiate", {
+      filename: file.name,
+      content_type: expectedContentType(file),
+      size_bytes: file.size,
+    });
+    activeUploadId = upload.upload_id;
+    try {
+      await putFile(file, upload);
+    } catch (error) {
+      const expired = error?.status === 403;
+      if (expired && allowExpiredRetry) {
+        activeUploadId = null;
+        setAlert("The upload link may have expired. Creating a fresh upload link…");
+        return initiateAndUpload(file, false);
+      }
+      throw error;
+    }
+    return upload.upload_id;
   };
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (requestInProgress) return;
+    requestInProgress = true;
     previewReady = false;
+    activeUploadId = null;
     importButton.hidden = true;
     previewButton.disabled = true;
-    setAlert("Reading and validating your file…");
+    fileInput.disabled = true;
+    const file = fileInput.files?.[0];
     try {
-      const data = await postFile("/api/datasets/preview");
+      if (!file) throw new Error("Choose a CSV or Excel (.xlsx) file first.");
+      const maxBytes = Number(fileInput.dataset.maxBytes);
+      if (Number.isFinite(maxBytes) && maxBytes > 0 && file.size > maxBytes) {
+        throw new Error(`This file is larger than ${fileInput.dataset.maxSize}. Choose a smaller file.`);
+      }
+      let data;
+      if (temporaryUploadMode) {
+        const uploadId = await initiateAndUpload(file);
+        setAlert("Upload complete. Checking file contents and preparing a preview…");
+        data = await postJSON("/api/uploads/validate", { upload_id: uploadId });
+      } else {
+        setAlert("Reading and validating your file…");
+        data = await postFile("/api/datasets/preview");
+      }
       renderPreview(data);
       setAlert("Preview ready. Review the profile and quality checks before importing.");
     } catch (error) {
       preview.hidden = true;
+      activeUploadId = null;
       setAlert(error instanceof Error ? error.message : "Could not preview this file.", true);
     } finally {
       previewButton.disabled = false;
+      fileInput.disabled = false;
+      requestInProgress = false;
     }
   });
 
   fileInput.addEventListener("change", () => {
     previewReady = false;
+    activeUploadId = null;
     preview.hidden = true;
     importButton.hidden = true;
     setAlert("");
   });
 
   importButton.addEventListener("click", async () => {
-    if (!previewReady) return;
+    if (
+      !previewReady ||
+      (temporaryUploadMode && !activeUploadId) ||
+      requestInProgress
+    ) return;
+    requestInProgress = true;
     importButton.disabled = true;
-    setAlert("Importing cleaned rows…");
+    fileInput.disabled = true;
+    setAlert("Verifying the upload again and importing cleaned rows…");
     try {
-      const result = await postFile("/api/datasets/import");
+      const result = temporaryUploadMode
+        ? await postJSON("/api/uploads/complete", { upload_id: activeUploadId })
+        : await postFile("/api/datasets/import");
       setAlert(`Imported ${result.records_imported} cleaned rows. Quality score: ${result.quality_score}%.`);
       const analysisLink = document.getElementById("analysis-link");
       analysisLink.href = `/analytics?dataset_id=${encodeURIComponent(result.import_id)}`;
       analysisLink.hidden = false;
       importButton.hidden = true;
       previewReady = false;
+      activeUploadId = null;
       try {
         await refreshHistory();
       } catch {
@@ -141,6 +239,8 @@
       }
     } finally {
       importButton.disabled = false;
+      fileInput.disabled = false;
+      requestInProgress = false;
     }
   });
 
