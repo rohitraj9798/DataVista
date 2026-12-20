@@ -6,11 +6,16 @@ import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
+import datavista.schema_migrations as schema_migrations
 from datavista import create_app
+from datavista.database import initialize_database
 from datavista.extensions import db
 from datavista.models import Company, Customer, Order, OrderItem, Product, Seller, User
 from scripts.db_backup import _verify_sqlite
-from datavista.schema_migrations import upgrade_tenant_schema
+from datavista.schema_migrations import (
+    prepare_legacy_user_reconciliation,
+    upgrade_tenant_schema,
+)
 from scripts.tenant_integrity import audit_sqlite_database
 
 
@@ -230,7 +235,9 @@ def test_legacy_user_copy_preserves_source_table_and_account_rows(tmp_path):
     app = _app_for_database(database_path)
     with app.app_context():
         legacy = User.query.filter_by(email="legacy-copy@example.test").one()
+        assert legacy.id == 17
         assert legacy.company.slug == "legacy-workspace"
+        assert legacy.password_hash == "hash"
         assert db.session.execute(text('SELECT COUNT(*) FROM "user"')).scalar_one() == 1
         assert db.session.execute(text("SELECT COUNT(*) FROM users")).scalar_one() == 1
         assert db.session.execute(
@@ -239,6 +246,738 @@ def test_legacy_user_copy_preserves_source_table_and_account_rows(tmp_path):
                 "WHERE revision='20261215_tenant_integrity_constraints'"
             )
         ).scalar_one() == 1
+        mapping_before = tuple(
+            db.session.execute(
+                text(
+                    "SELECT source_table, source_user_id, target_user_id, "
+                    "resolution_state FROM legacy_user_reconciliation"
+                )
+            ).one()
+        )
+        assert db.session.execute(
+            text(
+                "SELECT COUNT(*) FROM schema_migrations "
+                "WHERE revision='20261221_0006_legacy_user_reconciliation'"
+            )
+        ).scalar_one() == 1
+        source_before = tuple(
+            db.session.execute(
+                text('SELECT id, name, email, password_hash FROM "user"')
+            ).one()
+        )
+        second_company = Company(
+            name="Reassigned workspace", slug="reassigned-workspace"
+        )
+        db.session.add(second_company)
+        db.session.flush()
+        second_company_id = second_company.id
+        db.session.execute(
+            text(
+                "UPDATE users SET name='Changed active account', "
+                "email='changed-active@example.test', password_hash='new-hash', "
+                "role='viewer', is_active=0, company_id=:company_id WHERE id=17"
+            ),
+            {"company_id": second_company_id},
+        )
+        db.session.commit()
+        db.session.remove()
+
+        initialize_database()
+
+        active = tuple(
+            db.session.execute(
+                text(
+                    "SELECT id, name, email, password_hash, role, is_active, "
+                    "company_id FROM users WHERE id=17"
+                )
+            ).one()
+        )
+        assert active == (
+            17,
+            "Changed active account",
+            "changed-active@example.test",
+            "new-hash",
+            "viewer",
+            0,
+            second_company_id,
+        )
+        assert tuple(
+            db.session.execute(
+                text(
+                    "SELECT source_table, source_user_id, target_user_id, "
+                    "resolution_state FROM legacy_user_reconciliation"
+                )
+            ).one()
+        ) == mapping_before
+        assert db.session.execute(
+            text(
+                "SELECT COUNT(*) FROM schema_migrations "
+                "WHERE revision='20261221_0006_legacy_user_reconciliation'"
+            )
+        ).scalar_one() == 1
+        assert db.session.execute(text("SELECT COUNT(*) FROM users")).scalar_one() == 1
+        assert tuple(
+            db.session.execute(
+                text('SELECT id, name, email, password_hash FROM "user"')
+            ).one()
+        ) == source_before
+        assert not db.session.execute(text("PRAGMA foreign_key_check")).fetchall()
+        assert any(
+            foreign_key["referred_table"] == "users"
+            for foreign_key in inspect(db.engine).get_foreign_keys(
+                "legacy_user_reconciliation"
+            )
+        )
+        with db.engine.connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+            with pytest.raises(IntegrityError):
+                connection.execute(text("DELETE FROM users WHERE id=17"))
+            connection.rollback()
+
+        connection = sqlite3.connect(database_path)
+        try:
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO legacy_user_reconciliation "
+                    "(source_table, source_user_id, target_user_id, "
+                    "resolution_state, migration_revision) "
+                    "VALUES ('user', 17, 18, 'manually_reconciled', 'test')"
+                )
+            connection.rollback()
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO legacy_user_reconciliation "
+                    "(source_table, source_user_id, target_user_id, "
+                    "resolution_state, migration_revision) "
+                    "VALUES ('user', 18, 17, 'manually_reconciled', 'test')"
+                )
+            connection.rollback()
+        finally:
+            connection.close()
+
+
+def test_populated_users_with_empty_legacy_table_initializes_without_copy(tmp_path):
+    database_path = tmp_path / "empty-legacy-user.sqlite"
+    app = _app_for_database(database_path)
+    with app.app_context():
+        company = Company(name="Active workspace", slug="active-workspace")
+        db.session.add(company)
+        db.session.flush()
+        user = User(
+            name="Active user",
+            email="active-user@example.test",
+            password_hash="active-hash",
+            company_id=company.id,
+        )
+        db.session.add(user)
+        db.session.commit()
+        user_id = user.id
+        db.session.remove()
+        with sqlite3.connect(database_path) as connection:
+            connection.execute(
+                'CREATE TABLE "user" (id INTEGER PRIMARY KEY)'
+            )
+
+        initialize_database()
+
+        assert db.session.execute(
+            text("SELECT COUNT(*) FROM users WHERE id=:id"),
+            {"id": user_id},
+        ).scalar_one() == 1
+        assert db.session.execute(
+            text("SELECT COUNT(*) FROM legacy_user_reconciliation")
+        ).scalar_one() == 0
+
+
+@pytest.mark.parametrize(
+    (
+        "active_id",
+        "active_email",
+        "legacy_id",
+        "legacy_email",
+        "id_conflicts",
+        "email_conflicts",
+    ),
+    [
+        (1, "active@example.test", 2, "legacy@example.test", 0, 0),
+        (1, "active@example.test", 1, "legacy@example.test", 1, 0),
+        (1, "active@example.test", 2, "ACTIVE@example.test", 0, 1),
+        (1, "active@example.test", 1, "ACTIVE@example.test", 1, 1),
+    ],
+)
+def test_unmapped_mixed_legacy_users_fail_without_database_changes(
+    tmp_path,
+    active_id,
+    active_email,
+    legacy_id,
+    legacy_email,
+    id_conflicts,
+    email_conflicts,
+):
+    database_path = tmp_path / f"mixed-users-{active_id}-{legacy_id}.sqlite"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                password_hash TEXT NOT NULL
+            );
+            CREATE TABLE user (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                password_hash TEXT NOT NULL
+            );
+            """
+        )
+        connection.execute(
+            "INSERT INTO users VALUES (?, 'Active', ?, 'active-hash')",
+            (active_id, active_email),
+        )
+        connection.execute(
+            'INSERT INTO "user" VALUES (?, \'Legacy\', ?, \'legacy-hash\')',
+            (legacy_id, legacy_email),
+        )
+        connection.commit()
+        before_schema = connection.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "ORDER BY type, name"
+        ).fetchall()
+        before_active = connection.execute(
+            "SELECT id, name, email, password_hash FROM users"
+        ).fetchall()
+        before_legacy = connection.execute(
+            'SELECT id, name, email, password_hash FROM "user"'
+        ).fetchall()
+
+    app = _app_for_database(database_path, initialize=False)
+    with app.app_context():
+        with pytest.raises(
+            RuntimeError,
+            match=(
+                rf"{id_conflicts} ID conflicts, {email_conflicts} "
+                r"normalized-email conflicts"
+            ),
+        ):
+            initialize_database()
+
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "ORDER BY type, name"
+        ).fetchall() == before_schema
+        assert connection.execute(
+            "SELECT id, name, email, password_hash FROM users"
+        ).fetchall() == before_active
+        assert connection.execute(
+            'SELECT id, name, email, password_hash FROM "user"'
+        ).fetchall() == before_legacy
+
+
+def test_operator_mapping_preparation_allows_explicit_reconciliation(tmp_path):
+    database_path = tmp_path / "manual-legacy-reconciliation.sqlite"
+    app = _app_for_database(database_path)
+    with app.app_context():
+        company = Company(name="Active account workspace", slug="manual-active")
+        db.session.add(company)
+        db.session.flush()
+        target = User(
+            name="Active account",
+            email="active-account@example.test",
+            password_hash="active-hash",
+            company_id=company.id,
+        )
+        db.session.add(target)
+        db.session.commit()
+        target_id = target.id
+        target_before = (
+            target.id,
+            target.name,
+            target.email,
+            target.password_hash,
+            target.company_id,
+        )
+        db.session.remove()
+        with sqlite3.connect(database_path) as connection:
+            connection.execute(
+                'CREATE TABLE "user" '
+                "(id INTEGER PRIMARY KEY, name TEXT, email TEXT, password_hash TEXT)"
+            )
+            connection.execute(
+                'INSERT INTO "user" VALUES '
+                "(901, 'Legacy account', 'legacy-account@example.test', 'legacy-hash')"
+            )
+
+        with pytest.raises(RuntimeError, match="Legacy user reconciliation required"):
+            initialize_database()
+
+        prepare_legacy_user_reconciliation(db.engine)
+        with sqlite3.connect(database_path) as connection:
+            connection.execute(
+                "INSERT INTO legacy_user_reconciliation "
+                "(source_table, source_user_id, target_user_id, resolution_state, "
+                "migration_revision) "
+                "VALUES ('user', 901, ?, 'manually_reconciled', 'operator-approved')",
+                (target_id,),
+            )
+
+        initialize_database()
+
+        target_after = tuple(
+            db.session.execute(
+                text(
+                    "SELECT id, name, email, password_hash, company_id "
+                    "FROM users WHERE id=:id"
+                ),
+                {"id": target_id},
+            ).one()
+        )
+        assert target_after == target_before
+        assert db.session.execute(
+            text('SELECT COUNT(*) FROM "user" WHERE id=901')
+        ).scalar_one() == 1
+        assert db.session.execute(
+            text(
+                "SELECT resolution_state FROM legacy_user_reconciliation "
+                "WHERE source_user_id=901"
+            )
+        ).scalar_one() == "manually_reconciled"
+
+
+@pytest.mark.parametrize(
+    ("target_exists", "resolution_state", "ignore_checks", "error_match"),
+    [
+        (False, "manually_reconciled", False, "Legacy user reconciliation required"),
+        (True, "invalid-state", True, "Legacy user reconciliation required"),
+    ],
+)
+def test_invalid_legacy_mappings_fail_before_initialization_changes_data(
+    tmp_path, target_exists, resolution_state, ignore_checks, error_match
+):
+    database_path = tmp_path / "invalid-legacy-mapping.sqlite"
+    app = _app_for_database(database_path)
+    with app.app_context():
+        company = Company(name="Mapping target workspace", slug="mapping-target")
+        db.session.add(company)
+        db.session.flush()
+        target = User(
+            name="Mapping target",
+            email="mapping-target@example.test",
+            password_hash="target-hash",
+            company_id=company.id,
+        )
+        db.session.add(target)
+        db.session.commit()
+        target_id = target.id
+        db.session.remove()
+        with sqlite3.connect(database_path) as connection:
+            connection.execute(
+                'CREATE TABLE "user" '
+                "(id INTEGER PRIMARY KEY, name TEXT, email TEXT, password_hash TEXT)"
+            )
+            connection.execute(
+                'INSERT INTO "user" VALUES '
+                "(902, 'Legacy account', 'legacy-902@example.test', 'legacy-hash')"
+            )
+            if ignore_checks:
+                connection.execute("PRAGMA ignore_check_constraints=ON")
+            connection.execute(
+                "INSERT INTO legacy_user_reconciliation "
+                "(source_table, source_user_id, target_user_id, resolution_state, "
+                "migration_revision) VALUES ('user', 902, ?, ?, 'test')",
+                (target_id if target_exists else 999999, resolution_state),
+            )
+            connection.commit()
+            source_before = connection.execute(
+                'SELECT id, name, email, password_hash FROM "user"'
+            ).fetchall()
+            mapping_before = connection.execute(
+                "SELECT source_user_id, target_user_id, resolution_state "
+                "FROM legacy_user_reconciliation"
+            ).fetchall()
+
+        with pytest.raises(RuntimeError, match=error_match):
+            initialize_database()
+
+        with sqlite3.connect(database_path) as connection:
+            assert connection.execute(
+                'SELECT id, name, email, password_hash FROM "user"'
+            ).fetchall() == source_before
+            assert connection.execute(
+                "SELECT source_user_id, target_user_id, resolution_state "
+                "FROM legacy_user_reconciliation"
+            ).fetchall() == mapping_before
+            assert connection.execute(
+                "SELECT id, name, email, password_hash FROM users WHERE id=?",
+                (target_id,),
+            ).fetchone() == (
+                target_id,
+                "Mapping target",
+                "mapping-target@example.test",
+                "target-hash",
+            )
+
+
+@pytest.mark.parametrize(
+    "invalid_schema",
+    [
+        "cascade_fk",
+        "wrong_id_type",
+        "nullable_revision",
+        "broadened_state_check",
+        "broadened_source_check",
+        "wrong_source_length",
+    ],
+)
+def test_initialize_rejects_malformed_legacy_mapping_schema(
+    tmp_path, invalid_schema
+):
+    database_path = tmp_path / f"malformed-map-{invalid_schema}.sqlite"
+    app = _app_for_database(database_path)
+    with app.app_context():
+        company = Company(name="Schema validation workspace", slug="schema-validation")
+        db.session.add(company)
+        db.session.flush()
+        target = User(
+            name="Schema validation target",
+            email="schema-target@example.test",
+            password_hash="target-hash",
+            company_id=company.id,
+        )
+        db.session.add(target)
+        db.session.commit()
+        target_id = target.id
+        db.session.remove()
+
+        with sqlite3.connect(database_path) as connection:
+            connection.execute(
+                'CREATE TABLE "user" '
+                "(id INTEGER PRIMARY KEY, name TEXT, email TEXT, password_hash TEXT)"
+            )
+            connection.execute(
+                'INSERT INTO "user" VALUES '
+                "(903, 'Legacy account', 'legacy-903@example.test', 'legacy-hash')"
+            )
+            connection.execute("DROP TABLE legacy_user_reconciliation")
+
+            source_id_type = (
+                "BIGINT" if invalid_schema == "wrong_id_type" else "INTEGER"
+            )
+            source_table_type = (
+                "VARCHAR(128)"
+                if invalid_schema == "wrong_source_length"
+                else "VARCHAR(64)"
+            )
+            source_check = (
+                "source_table IN ('user', 'legacy_user')"
+                if invalid_schema == "broadened_source_check"
+                else "source_table = 'user'"
+            )
+            migration_revision_column = (
+                "VARCHAR(80) NULL"
+                if invalid_schema == "nullable_revision"
+                else "VARCHAR(80) NOT NULL"
+            )
+            state_check = (
+                "resolution_state IN "
+                "('copied', 'manually_reconciled', 'rogue')"
+                if invalid_schema == "broadened_state_check"
+                else "resolution_state IN ('copied', 'manually_reconciled')"
+            )
+            delete_action = (
+                "CASCADE" if invalid_schema == "cascade_fk" else "RESTRICT"
+            )
+            connection.execute(
+                f"""
+                CREATE TABLE legacy_user_reconciliation (
+                    source_table {source_table_type} NOT NULL
+                        CONSTRAINT ck_legacy_user_reconciliation_source_table
+                        CHECK ({source_check}),
+                    source_user_id {source_id_type} NOT NULL,
+                    target_user_id INTEGER NOT NULL,
+                    resolution_state VARCHAR(32) NOT NULL
+                        CONSTRAINT ck_legacy_user_reconciliation_resolution_state
+                        CHECK ({state_check}),
+                    migration_revision {migration_revision_column},
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_legacy_user_reconciliation
+                        PRIMARY KEY (source_table, source_user_id),
+                    CONSTRAINT uq_legacy_user_reconciliation_target_user_id
+                        UNIQUE (target_user_id),
+                    CONSTRAINT fk_legacy_user_reconciliation_target_user
+                        FOREIGN KEY (target_user_id) REFERENCES users(id)
+                        ON DELETE {delete_action}
+                )
+                """
+            )
+            before_schema = connection.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
+            ).fetchall()
+            before_active = connection.execute(
+                "SELECT id, name, email, password_hash FROM users WHERE id=?",
+                (target_id,),
+            ).fetchone()
+            before_legacy = connection.execute(
+                'SELECT id, name, email, password_hash FROM "user"'
+            ).fetchall()
+
+        with pytest.raises(
+            RuntimeError, match="Legacy user reconciliation metadata is invalid"
+        ):
+            initialize_database()
+
+        with sqlite3.connect(database_path) as connection:
+            assert connection.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
+            ).fetchall() == before_schema
+            assert connection.execute(
+                "SELECT id, name, email, password_hash FROM users WHERE id=?",
+                (target_id,),
+            ).fetchone() == before_active
+            assert connection.execute(
+                'SELECT id, name, email, password_hash FROM "user"'
+            ).fetchall() == before_legacy
+
+
+def test_legacy_user_mapping_insert_failure_rolls_back_account_copy(
+    tmp_path, monkeypatch
+):
+    database_path = tmp_path / "legacy-copy-rollback.sqlite"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE user (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                password_hash TEXT NOT NULL
+            );
+            INSERT INTO user VALUES
+                (17, 'Legacy account', 'rollback@example.test', 'legacy-hash');
+            """
+        )
+
+    def fail_mapping_insert(connection):
+        raise RuntimeError("injected mapping insert failure")
+
+    monkeypatch.setattr(
+        schema_migrations, "_insert_legacy_user_reconciliation", fail_mapping_insert
+    )
+    app = _app_for_database(database_path, initialize=False)
+    with app.app_context():
+        with pytest.raises(RuntimeError, match="injected mapping insert failure"):
+            initialize_database()
+
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type='table' AND name='users'"
+        ).fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        assert connection.execute(
+            'SELECT id, name, email, password_hash FROM "user"'
+        ).fetchall() == [
+            (17, "Legacy account", "rollback@example.test", "legacy-hash")
+        ]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type='table' AND name='legacy_user_reconciliation'"
+        ).fetchone()[0] == 0
+
+
+def test_sqlite_tenant_migration_creates_unique_named_email_index(tmp_path):
+    database_path = tmp_path / "unique-user-email.sqlite"
+    app = _app_for_database(database_path)
+    with app.app_context():
+        company = Company(name="Modern Tenant", slug="modern-tenant")
+        db.session.add(company)
+        db.session.flush()
+        db.session.add(
+            User(
+                name="Existing User",
+                email="existing@example.test",
+                password_hash="hash",
+                role="business_owner",
+                company_id=company.id,
+            )
+        )
+        db.session.commit()
+        db.session.remove()
+        with db.engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX ix_users_email")
+            connection.exec_driver_sql(
+                "CREATE INDEX ix_users_email ON users (email)"
+            )
+        before_user = (
+            db.session.execute(
+                text(
+                    "SELECT id, name, email, password_hash, company_id "
+                    "FROM users"
+                )
+            ).fetchone()
+        )
+        before_id = before_user.id
+        upgrade_tenant_schema(db.engine)
+        upgrade_tenant_schema(db.engine)
+        with db.engine.begin() as connection:
+            email_index_sql = connection.execute(
+                text(
+                    "SELECT sql FROM sqlite_master "
+                    "WHERE type='index' AND name='ix_users_email'"
+                )
+            ).scalar_one_or_none()
+            assert email_index_sql is not None
+            assert "UNIQUE" in email_index_sql.upper()
+            assert "lower(trim(email))" in email_index_sql.lower()
+            assert inspect(connection).get_foreign_keys("users")[0]["referred_table"] == "companies"
+            preserved = connection.execute(
+                text(
+                    "SELECT id, name, email, password_hash, company_id "
+                    "FROM users"
+                )
+            ).fetchone()
+            assert preserved.id == before_id
+            assert preserved.name == before_user.name
+            assert preserved.email == before_user.email
+            assert preserved.password_hash == before_user.password_hash
+            assert preserved.company_id == before_user.company_id
+
+            with pytest.raises(IntegrityError):
+                connection.exec_driver_sql(
+                    "INSERT INTO users "
+                    "(name, email, password_hash, role, company_id) "
+                    "VALUES ('Duplicate', 'existing@example.test', 'hash', "
+                    "'business_owner', 1)"
+                )
+            with pytest.raises(IntegrityError):
+                connection.exec_driver_sql(
+                    "INSERT INTO users "
+                    "(name, email, password_hash, role, company_id) "
+                    "VALUES ('Case Duplicate', 'EXISTING@EXAMPLE.TEST', 'hash', "
+                    "'business_owner', 1)"
+                )
+
+
+def test_sqlite_tenant_migration_stops_for_duplicate_normalized_emails(tmp_path):
+    database_path = tmp_path / "duplicate-user-email.sqlite"
+    app = _app_for_database(database_path)
+    with app.app_context():
+        company = Company(name="Duplicate Tenant", slug="duplicate-tenant")
+        db.session.add(company)
+        db.session.flush()
+        db.session.commit()
+        company_id = company.id
+        db.session.remove()
+        with sqlite3.connect(database_path) as connection:
+            connection.execute("DROP INDEX ix_users_email")
+            connection.execute(
+                "INSERT INTO users "
+                "(name, email, password_hash, role, company_id, created_at) "
+                "VALUES ('First', 'Duplicate@Example.test', 'hash', "
+                "'business_owner', ?, CURRENT_TIMESTAMP)",
+                (company_id,),
+            )
+            connection.execute(
+                "INSERT INTO users "
+                "(name, email, password_hash, role, company_id, created_at) "
+                "VALUES ('Second', 'duplicate@example.test', 'hash', "
+                "'business_owner', ?, CURRENT_TIMESTAMP)",
+                (company_id,),
+            )
+        before_schema = db.session.execute(
+            text(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
+            )
+        ).fetchall()
+        before_rows = db.session.execute(
+            text("SELECT id, name, email, password_hash FROM users ORDER BY id")
+        ).fetchall()
+        with pytest.raises(RuntimeError, match="duplicate normalized email"):
+            upgrade_tenant_schema(db.engine)
+
+        after_schema = db.session.execute(
+            text(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
+            )
+        ).fetchall()
+        rows = db.session.execute(
+            text("SELECT email FROM users ORDER BY id")
+        ).scalars().all()
+        assert rows == ["Duplicate@Example.test", "duplicate@example.test"]
+        assert after_schema == before_schema
+        assert db.session.execute(
+            text("SELECT id, name, email, password_hash FROM users ORDER BY id")
+        ).fetchall() == before_rows
+
+
+def test_legacy_user_duplicates_stop_before_destructive_schema_changes(tmp_path):
+    database_path = tmp_path / "legacy-duplicates.sqlite"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE companies (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                slug TEXT NOT NULL UNIQUE,
+                is_active BOOLEAN NOT NULL DEFAULT 1,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                name VARCHAR(80) NOT NULL,
+                email VARCHAR(120) NOT NULL,
+                password_hash VARCHAR(256) NOT NULL
+            );
+            CREATE TABLE user (
+                id INTEGER PRIMARY KEY,
+                name VARCHAR(80) NOT NULL,
+                email VARCHAR(120) NOT NULL,
+                password_hash VARCHAR(256) NOT NULL
+            );
+            INSERT INTO user (id, name, email, password_hash)
+            VALUES (17, 'First', 'Legacy@Example.test', 'hash');
+            INSERT INTO user (id, name, email, password_hash)
+            VALUES (18, 'Second', 'legacy@example.test', 'hash');
+            """
+        )
+
+    before_schema = sqlite3.connect(database_path).execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "ORDER BY type, name"
+    ).fetchall()
+    before_connection = sqlite3.connect(database_path)
+    before_rows = before_connection.execute(
+        'SELECT id, name, email, password_hash FROM "user" ORDER BY id'
+    ).fetchall()
+    before_connection.close()
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    try:
+        with pytest.raises(RuntimeError, match="duplicate normalized email"):
+            upgrade_tenant_schema(engine)
+    finally:
+        engine.dispose()
+
+    connection = sqlite3.connect(database_path)
+    try:
+        after_schema = connection.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "ORDER BY type, name"
+        ).fetchall()
+        after_rows = connection.execute(
+            'SELECT id, name, email, password_hash FROM "user" ORDER BY id'
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert after_schema == before_schema
+    assert after_rows == before_rows
 
 
 def test_ambiguous_legacy_ownership_fails_without_modifying_database(tmp_path):

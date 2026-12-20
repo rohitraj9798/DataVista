@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import and_
+from sqlalchemy import and_, Index, text
 from sqlalchemy.orm import foreign, validates
 from werkzeug.utils import secure_filename
 
@@ -72,11 +72,12 @@ class User(db.Model):
             name="ck_users_role",
         ),
         db.UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
+        Index("ix_users_email", text("lower(trim(email))"), unique=True),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(80), nullable=False)
-    email = db.Column(db.String(120), unique=True, nullable=False, index=True)
+    email = db.Column(db.String(120), nullable=False)
     password_hash = db.Column(db.String(256), nullable=False)
     company_id = db.Column(
         db.Integer, db.ForeignKey("companies.id"), nullable=False, index=True

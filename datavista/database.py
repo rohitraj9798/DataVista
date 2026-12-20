@@ -1,7 +1,7 @@
 """Database creation and compatibility migrations."""
 
 from flask import current_app, has_app_context
-from sqlalchemy import MetaData, Table, insert, inspect, literal, select
+from sqlalchemy import inspect
 
 from .extensions import db
 from .models import (
@@ -15,7 +15,6 @@ from .models import (
     Product,
     Review,
     Seller,
-    User,
     Subscription,
 )
 
@@ -65,6 +64,16 @@ def _migrate_existing_schema():
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
     with engine.begin() as connection:
+        from .schema_migrations import preflight_legacy_user_reconciliation
+
+        preflight_legacy_user_reconciliation(connection, tables)
+
+        raw_index_names = {
+            row[0]
+            for row in connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
         for table_name, columns in _LEGACY_COLUMNS.items():
             if table_name not in tables:
                 continue
@@ -81,38 +90,13 @@ def _migrate_existing_schema():
                 "WHERE is_synthetic = 1"
             )
 
-        if "user" in tables and "users" in tables:
-            legacy_user = Table("user", MetaData(), autoload_with=connection)
-            legacy_company = connection.exec_driver_sql(
-                "SELECT id FROM companies WHERE slug = 'legacy-workspace'"
-            ).first()
-            company_count = connection.exec_driver_sql(
-                "SELECT COUNT(*) FROM companies"
-            ).scalar_one()
-            if (
-                connection.exec_driver_sql("SELECT COUNT(*) FROM users").scalar_one()
-                == 0
-                and legacy_company is not None
-                and company_count == 1
-            ):
-                connection.execute(
-                    insert(User.__table__).from_select(
-                        ["id", "name", "email", "password_hash", "company_id"],
-                        select(
-                            legacy_user.c.id,
-                            legacy_user.c.name,
-                            legacy_user.c.email,
-                            legacy_user.c.password_hash,
-                            literal(legacy_company.id),
-                        ),
-                    )
-                )
-
     for table in db.Model.metadata.tables.values():
         if table.name not in tables:
             continue
         columns = {column["name"] for column in inspector.get_columns(table.name)}
         for index in table.indexes:
+            if index.name in raw_index_names:
+                continue
             if all(column.name in columns for column in index.columns):
                 index.create(bind=engine, checkfirst=True)
 
@@ -127,14 +111,30 @@ def initialize_database(seed_demo=False):
             "no database changes were applied."
         )
 
+    from .schema_migrations import preflight_legacy_user_reconciliation
+
+    with db.engine.connect() as connection:
+        preflight_legacy_user_reconciliation(
+            connection, allow_missing_users=True
+        )
+
     db.create_all()
     _migrate_existing_schema()
     from .schema_migrations import upgrade_tenant_schema
 
     upgrade_tenant_schema(db.engine)
 
+    with db.engine.begin() as connection:
+        raw_index_names = {
+            row[0]
+            for row in connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
     for table in db.Model.metadata.tables.values():
         for index in table.indexes:
+            if index.name in raw_index_names:
+                continue
             index.create(bind=db.engine, checkfirst=True)
 
     if has_app_context() and current_app.config.get("TESTING"):

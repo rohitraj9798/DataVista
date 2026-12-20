@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -6,6 +7,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import (
     Column,
     Integer,
@@ -33,6 +36,25 @@ from datavista.database_types import UTCDateTime
 from datavista.extensions import db
 from datavista.models import AuditLog, Company, Customer, Order
 from datavista.rate_limiting import clear_rate_limit, consume_rate_limits
+
+
+def _load_migration(filename, module_name):
+    path = Path(__file__).parents[1] / "migrations" / "versions" / filename
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+_EMAIL_UNIQUENESS_MIGRATION = _load_migration(
+    "20261221_0005_user_email_normalized_uniqueness.py",
+    "postgresql_user_email_migration",
+)
+_LEGACY_RECONCILIATION_MIGRATION = _load_migration(
+    "20261221_0006_legacy_user_reconciliation.py",
+    "postgresql_legacy_user_reconciliation_migration",
+)
 
 
 def test_postgresql_urls_use_psycopg_three_and_small_pooling():
@@ -212,6 +234,191 @@ def _assert_database_tables_empty():
             pytest.fail(
                 "PostgreSQL integration tests require an empty disposable test database."
             )
+
+
+@pytest.fixture
+def local_postgresql_migration_connection():
+    engine = create_engine(_local_postgresql_url())
+    schema_name = f"datavista_migration_{uuid4().hex}"
+    with engine.begin() as connection:
+        connection.exec_driver_sql(f'CREATE SCHEMA "{schema_name}"')
+    connection = engine.connect()
+    try:
+        connection.exec_driver_sql(f'SET search_path TO "{schema_name}"')
+        connection.commit()
+        yield connection
+    finally:
+        connection.close()
+        with engine.begin() as cleanup:
+            cleanup.exec_driver_sql(f'DROP SCHEMA "{schema_name}" CASCADE')
+        engine.dispose()
+
+
+def _run_postgresql_migration(connection, migration, operation):
+    context = MigrationContext.configure(connection)
+    with Operations.context(context):
+        getattr(migration, operation)()
+
+
+@pytest.mark.postgresql
+def test_postgresql_email_and_legacy_migrations_upgrade_and_downgrade(
+    local_postgresql_migration_connection,
+):
+    connection = local_postgresql_migration_connection
+    with connection.begin():
+        connection.exec_driver_sql(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR(120) NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX ix_users_email ON users (email)"
+        )
+        _run_postgresql_migration(
+            connection, _EMAIL_UNIQUENESS_MIGRATION, "upgrade"
+        )
+        index_definition = connection.execute(
+            text(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND indexname = 'ix_users_email'"
+            )
+        ).scalar_one()
+        assert "UNIQUE INDEX" in index_definition.upper()
+        assert "LOWER" in index_definition.upper()
+        assert "BTRIM" in index_definition.upper()
+        connection.execute(
+            text(
+                "INSERT INTO users (id, email) VALUES "
+                "(42, 'active@example.test'), (43, 'second@example.test')"
+            )
+        )
+        with pytest.raises(IntegrityError):
+            with connection.begin_nested():
+                connection.execute(
+                    text(
+                        "INSERT INTO users (id, email) "
+                        "VALUES (44, 'ACTIVE@example.test')"
+                    )
+                )
+
+        with pytest.raises(RuntimeError, match="Injected failure"):
+            with connection.begin_nested():
+                _run_postgresql_migration(
+                    connection, _LEGACY_RECONCILIATION_MIGRATION, "upgrade"
+                )
+                raise RuntimeError("Injected failure after reconciliation DDL")
+        assert not inspect(connection).has_table("legacy_user_reconciliation")
+
+        _run_postgresql_migration(
+            connection, _LEGACY_RECONCILIATION_MIGRATION, "upgrade"
+        )
+        foreign_key = inspect(connection).get_foreign_keys(
+            "legacy_user_reconciliation"
+        )[0]
+        assert foreign_key["referred_table"] == "users"
+        assert foreign_key["constrained_columns"] == ["target_user_id"]
+        assert foreign_key["referred_columns"] == ["id"]
+        assert foreign_key["options"]["ondelete"] == "RESTRICT"
+
+        connection.execute(
+            text(
+                "INSERT INTO legacy_user_reconciliation "
+                "(source_table, source_user_id, target_user_id, resolution_state, "
+                "migration_revision) "
+                "VALUES ('user', 17, 42, 'manually_reconciled', 'integration-test')"
+            )
+        )
+        invalid_mappings = (
+            ("user", 17, 43, "manually_reconciled", "duplicate source"),
+            ("user", 18, 42, "manually_reconciled", "duplicate target"),
+            ("user", 18, 43, "invalid-state", "invalid state"),
+            ("user", 18, 999, "manually_reconciled", "missing target"),
+            ("other", 19, 43, "manually_reconciled", "invalid source table"),
+        )
+        for values in invalid_mappings:
+            with pytest.raises(IntegrityError):
+                with connection.begin_nested():
+                    connection.execute(
+                        text(
+                            "INSERT INTO legacy_user_reconciliation "
+                            "(source_table, source_user_id, target_user_id, "
+                            "resolution_state, migration_revision) "
+                            "VALUES (:source_table, :source_id, :target_id, "
+                            ":state, :revision)"
+                        ),
+                        {
+                            "source_table": values[0],
+                            "source_id": values[1],
+                            "target_id": values[2],
+                            "state": values[3],
+                            "revision": values[4],
+                        },
+                    )
+        with pytest.raises(IntegrityError):
+            with connection.begin_nested():
+                connection.execute(text("DELETE FROM users WHERE id=42"))
+        with pytest.raises(RuntimeError, match="Cannot drop"):
+            _run_postgresql_migration(
+                connection, _LEGACY_RECONCILIATION_MIGRATION, "downgrade"
+            )
+        assert connection.execute(
+            text("SELECT COUNT(*) FROM legacy_user_reconciliation")
+        ).scalar_one() == 1
+
+        connection.execute(
+            text("DELETE FROM legacy_user_reconciliation WHERE source_user_id=17")
+        )
+        _run_postgresql_migration(
+            connection, _LEGACY_RECONCILIATION_MIGRATION, "downgrade"
+        )
+        assert not inspect(connection).has_table("legacy_user_reconciliation")
+
+        _run_postgresql_migration(
+            connection, _EMAIL_UNIQUENESS_MIGRATION, "downgrade"
+        )
+        index_definition = connection.execute(
+            text(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND indexname = 'ix_users_email'"
+            )
+        ).scalar_one()
+        assert "UNIQUE INDEX" in index_definition.upper()
+        assert "LOWER" not in index_definition.upper()
+
+
+@pytest.mark.postgresql
+def test_postgresql_normalized_email_upgrade_rejects_duplicates_without_ddl(
+    local_postgresql_migration_connection,
+):
+    connection = local_postgresql_migration_connection
+    with connection.begin():
+        connection.exec_driver_sql(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR(120) NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX ix_users_email ON users (email)"
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id, email) VALUES "
+                "(1, 'Same@example.test'), (2, 'same@example.test')"
+            )
+        )
+
+        with pytest.raises(RuntimeError, match="duplicate normalized email"):
+            _run_postgresql_migration(
+                connection, _EMAIL_UNIQUENESS_MIGRATION, "upgrade"
+            )
+
+        index_definition = connection.execute(
+            text(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND indexname = 'ix_users_email'"
+            )
+        ).scalar_one()
+        assert "UNIQUE INDEX" in index_definition.upper()
+        assert "LOWER" not in index_definition.upper()
+        assert connection.execute(
+            text("SELECT COUNT(*) FROM users")
+        ).scalar_one() == 2
 
 
 @pytest.mark.postgresql

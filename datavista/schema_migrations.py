@@ -1,6 +1,18 @@
 """Versioned, additive migrations for existing DataVista databases."""
 
-from sqlalchemy import MetaData, Table, insert, inspect, literal, select, text
+import re
+
+from sqlalchemy import (
+    DateTime,
+    MetaData,
+    String,
+    Table,
+    insert,
+    inspect,
+    literal,
+    select,
+    text,
+)
 from sqlalchemy.schema import (
     CheckConstraint,
     CreateIndex,
@@ -16,6 +28,7 @@ _INTEGRITY_REVISION = "20261215_tenant_integrity_constraints"
 _OBJECT_METADATA_REVISION = "20261218_temporary_object_metadata"
 _OBJECT_PROCESSING_REVISION = "20261220_temporary_object_processing"
 _OBJECT_RECONCILIATION_REVISION = "20261220_temporary_object_reconciliation"
+_LEGACY_USER_RECONCILIATION_REVISION = "20261221_0006_legacy_user_reconciliation"
 _ADDITIONAL_TENANT_TABLES = ("stored_objects",)
 _TENANT_TABLES = (
     "users",
@@ -566,6 +579,7 @@ def _copy_legacy_users(connection, legacy_company_id, tables):
         "SELECT COUNT(*) FROM users"
     ).scalar_one()
     if active_user_count:
+        preflight_legacy_user_reconciliation(connection, tables)
         return
     legacy_users = Table("user", MetaData(), autoload_with=connection)
     connection.execute(
@@ -579,6 +593,19 @@ def _copy_legacy_users(connection, legacy_company_id, tables):
                 literal(legacy_company_id),
             ),
         )
+    )
+    _insert_legacy_user_reconciliation(connection)
+
+
+def _insert_legacy_user_reconciliation(connection):
+    connection.execute(
+        text(
+            "INSERT INTO legacy_user_reconciliation "
+            "(source_table, source_user_id, target_user_id, resolution_state, "
+            "migration_revision) "
+            "SELECT 'user', id, id, 'copied', :revision FROM \"user\""
+        ),
+        {"revision": _LEGACY_USER_RECONCILIATION_REVISION},
     )
 
 
@@ -600,7 +627,7 @@ def _rebuild_sqlite_users(connection, legacy_company_id):
         CREATE TABLE users__tenant_migration (
             id INTEGER NOT NULL PRIMARY KEY,
             name VARCHAR(80) NOT NULL,
-            email VARCHAR(120) NOT NULL UNIQUE,
+            email VARCHAR(120) NOT NULL,
             password_hash VARCHAR(256) NOT NULL,
             role VARCHAR(24) NOT NULL DEFAULT 'business_owner',
             company_id INTEGER REFERENCES companies(id),
@@ -632,7 +659,423 @@ def _rebuild_sqlite_users(connection, legacy_company_id):
         "CREATE INDEX IF NOT EXISTS ix_users_company_id ON users (company_id)"
     )
     connection.exec_driver_sql(
-        "CREATE INDEX IF NOT EXISTS ix_users_email ON users (email)"
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email "
+        "ON users (lower(trim(email)))"
+    )
+
+
+def _normalized_duplicate_user_emails(connection, tables):
+    """Detect normalized duplicates separately in active and legacy accounts."""
+    for table_name in ("users", "user"):
+        if table_name not in tables:
+            continue
+        if "email" not in _column_names(connection, table_name):
+            continue
+        quoted_table = f'"{table_name}"'
+        duplicate = connection.execute(
+            text(
+                "SELECT lower(trim(email)) AS normalized_email "
+                f"FROM {quoted_table} WHERE email IS NOT NULL "
+                "GROUP BY lower(trim(email)) "
+                "HAVING COUNT(*) > 1 LIMIT 1"
+            )
+        ).first()
+        if duplicate is not None:
+            return duplicate[0]
+    return None
+
+
+def _ensure_legacy_user_reconciliation_table(connection):
+    connection.exec_driver_sql(
+        """
+        CREATE TABLE IF NOT EXISTS legacy_user_reconciliation (
+            source_table VARCHAR(64) NOT NULL
+                CONSTRAINT ck_legacy_user_reconciliation_source_table
+                CHECK (source_table = 'user'),
+            source_user_id INTEGER NOT NULL,
+            target_user_id INTEGER NOT NULL,
+            resolution_state VARCHAR(32) NOT NULL
+                CONSTRAINT ck_legacy_user_reconciliation_resolution_state
+                CHECK (resolution_state IN ('copied', 'manually_reconciled')),
+            migration_revision VARCHAR(80) NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT pk_legacy_user_reconciliation
+                PRIMARY KEY (source_table, source_user_id),
+            CONSTRAINT uq_legacy_user_reconciliation_target_user_id
+                UNIQUE (target_user_id),
+            CONSTRAINT fk_legacy_user_reconciliation_target_user
+                FOREIGN KEY (target_user_id) REFERENCES users(id)
+                ON DELETE RESTRICT
+        )
+        """
+    )
+    inspector = inspect(connection)
+    columns = {
+        column["name"]
+        for column in inspector.get_columns("legacy_user_reconciliation")
+    }
+    if not {
+        "source_table",
+        "source_user_id",
+        "target_user_id",
+        "resolution_state",
+        "migration_revision",
+        "created_at",
+    }.issubset(columns):
+        raise RuntimeError(
+            "The legacy user reconciliation table has an unsupported schema. "
+            "Back up the database and repair its mapping metadata before retrying."
+        )
+    _validate_legacy_user_reconciliation_schema(connection)
+
+
+def _validate_legacy_user_reconciliation_schema(connection):
+    inspector = inspect(connection)
+    columns = {
+        column["name"]: column
+        for column in inspector.get_columns("legacy_user_reconciliation")
+    }
+    if not {
+        "source_table",
+        "source_user_id",
+        "target_user_id",
+        "resolution_state",
+        "migration_revision",
+        "created_at",
+    }.issubset(columns):
+        raise RuntimeError(
+            "The legacy user reconciliation table has an unsupported schema."
+        )
+    expected_string_lengths = {
+        "source_table": 64,
+        "resolution_state": 32,
+        "migration_revision": 80,
+    }
+    if any(
+        columns[name]["nullable"]
+        or not isinstance(columns[name]["type"], String)
+        or columns[name]["type"].length != length
+        for name, length in expected_string_lengths.items()
+    ) or any(
+        columns[name]["nullable"]
+        or type(columns[name]["type"]).__name__.upper() != "INTEGER"
+        for name in ("source_user_id", "target_user_id")
+    ) or (
+        columns["created_at"]["nullable"]
+        or not isinstance(columns["created_at"]["type"], DateTime)
+    ):
+        raise RuntimeError(
+            "The legacy user reconciliation table has invalid column types or "
+            "nullability. Back up the database and repair its mapping metadata."
+        )
+
+    primary_key = tuple(
+        inspector.get_pk_constraint("legacy_user_reconciliation").get(
+            "constrained_columns"
+        )
+        or ()
+    )
+    foreign_keys = inspector.get_foreign_keys("legacy_user_reconciliation")
+    target_foreign_key_is_restrict = any(
+        item.get("constrained_columns") == ["target_user_id"]
+        and item.get("referred_table") == "users"
+        and item.get("referred_columns") == ["id"]
+        and (item.get("options") or {}).get("ondelete", "").upper() == "RESTRICT"
+        for item in foreign_keys
+    )
+    target_unique = any(
+        set(item.get("column_names") or ()) == {"target_user_id"}
+        for item in inspector.get_unique_constraints("legacy_user_reconciliation")
+    ) or any(
+        item.get("unique")
+        and tuple(item.get("column_names") or ()) == ("target_user_id",)
+        for item in inspector.get_indexes("legacy_user_reconciliation")
+    )
+    checks = {
+        item.get("name"): re.sub(
+            r'[\s()"`]', "", (item.get("sqltext") or "").lower()
+        )
+        for item in inspector.get_check_constraints("legacy_user_reconciliation")
+    }
+    if (
+        primary_key != ("source_table", "source_user_id")
+        or not target_foreign_key_is_restrict
+        or not target_unique
+        or checks.get("ck_legacy_user_reconciliation_source_table")
+        != "source_table='user'"
+        or checks.get("ck_legacy_user_reconciliation_resolution_state")
+        != "resolution_statein'copied','manually_reconciled'"
+    ):
+        raise RuntimeError(
+            "The legacy user reconciliation table is missing required "
+            "constraints. Back up the database and repair its mapping metadata."
+        )
+
+
+def _mapping_count(connection, tables):
+    if "legacy_user_reconciliation" not in tables:
+        return 0
+    return connection.exec_driver_sql(
+        "SELECT COUNT(*) FROM legacy_user_reconciliation"
+    ).scalar_one()
+
+
+def _legacy_reconciliation_error(
+    total, unmapped, id_conflicts, email_conflicts, mapping_exists
+):
+    mapping_note = (
+        "The mapping table is absent or incomplete."
+        if not mapping_exists
+        else "Existing mapping records do not cover the legacy accounts consistently."
+    )
+    raise RuntimeError(
+        "Legacy user reconciliation required: "
+        f"{unmapped} of {total} source accounts lack a valid explicit mapping "
+        f"({id_conflicts} ID conflicts, {email_conflicts} normalized-email "
+        f"conflicts). {mapping_note} No account data was changed. Back up the "
+        "database, review each legacy account and its intended active user, "
+        "record an explicit reconciliation mapping, then rerun initialization. "
+        "Do not infer identity from IDs or email addresses."
+    )
+
+
+def preflight_legacy_user_reconciliation(
+    connection, tables=None, *, allow_missing_users=False
+):
+    """Reject ambiguous legacy-user states before schema or account changes."""
+    tables = set(tables or inspect(connection).get_table_names())
+    active_user_count = (
+        connection.exec_driver_sql("SELECT COUNT(*) FROM users").scalar_one()
+        if "users" in tables
+        else 0
+    )
+    legacy_user_count = (
+        connection.exec_driver_sql('SELECT COUNT(*) FROM "user"').scalar_one()
+        if "user" in tables
+        else 0
+    )
+    mapping_exists = "legacy_user_reconciliation" in tables
+    mapping_count = _mapping_count(connection, tables)
+
+    if "user" in tables and legacy_user_count:
+        legacy_columns = _column_names(connection, "user")
+        if not {"id", "name", "email", "password_hash"}.issubset(legacy_columns):
+            raise RuntimeError(
+                "Legacy user reconciliation cannot proceed: the legacy user "
+                "table is missing required account columns. Preserve the source "
+                "table and reconcile its schema explicitly."
+            )
+
+    duplicate_email = _normalized_duplicate_user_emails(connection, tables)
+    if duplicate_email is not None:
+        raise RuntimeError(
+            "Cannot add global user email uniqueness because duplicate "
+            "normalized email addresses exist. Reconcile them explicitly "
+            "before retrying."
+        )
+
+    if not legacy_user_count:
+        if mapping_count:
+            _legacy_reconciliation_error(
+                mapping_count, mapping_count, mapping_count, 0, mapping_exists
+            )
+        return
+
+    if active_user_count == 0:
+        if mapping_count:
+            _legacy_reconciliation_error(
+                legacy_user_count, legacy_user_count, 0, 0, mapping_exists
+            )
+        if "users" not in tables and not allow_missing_users:
+            raise RuntimeError(
+                "Legacy user reconciliation requires the active users table. "
+                "Run the supported SQLite initialization path; no accounts "
+                "were changed."
+            )
+        return
+
+    if not mapping_exists:
+        id_conflicts = connection.exec_driver_sql(
+            'SELECT COUNT(*) FROM "user" AS source '
+            "JOIN users AS target ON target.id = source.id"
+        ).scalar_one()
+        email_conflicts = connection.exec_driver_sql(
+            'SELECT COUNT(*) FROM "user" AS source '
+            "JOIN users AS target "
+            "ON lower(trim(target.email)) = lower(trim(source.email)) "
+            "WHERE source.email IS NOT NULL AND target.email IS NOT NULL"
+        ).scalar_one()
+        _legacy_reconciliation_error(
+            legacy_user_count,
+            legacy_user_count,
+            id_conflicts,
+            email_conflicts,
+            False,
+        )
+
+    try:
+        _validate_legacy_user_reconciliation_schema(connection)
+    except RuntimeError as error:
+        raise RuntimeError(
+            "Legacy user reconciliation metadata is invalid. No account data "
+            "was changed; back up the database and repair the mappings."
+        ) from error
+
+    invalid_mapping = connection.execute(
+        text(
+            "SELECT COUNT(*) FROM legacy_user_reconciliation "
+            "WHERE source_table <> 'user' "
+            "OR resolution_state NOT IN ('copied', 'manually_reconciled') "
+            "OR migration_revision IS NULL OR length(trim(migration_revision)) = 0 "
+            "OR (resolution_state = 'copied' AND source_user_id <> target_user_id)"
+        )
+    ).scalar_one()
+    unmapped = connection.exec_driver_sql(
+        'SELECT COUNT(*) FROM "user" AS source '
+        "LEFT JOIN legacy_user_reconciliation AS mapping "
+        "ON mapping.source_table = 'user' "
+        "AND mapping.source_user_id = source.id "
+        "WHERE mapping.source_user_id IS NULL"
+    ).scalar_one()
+    stale_mappings = connection.exec_driver_sql(
+        'SELECT COUNT(*) FROM legacy_user_reconciliation AS mapping '
+        "LEFT JOIN \"user\" AS source "
+        "ON mapping.source_table = 'user' "
+        "AND source.id = mapping.source_user_id "
+        "WHERE source.id IS NULL"
+    ).scalar_one()
+    missing_targets = connection.exec_driver_sql(
+        "SELECT COUNT(*) FROM legacy_user_reconciliation AS mapping "
+        "LEFT JOIN users AS target ON target.id = mapping.target_user_id "
+        "WHERE target.id IS NULL"
+    ).scalar_one()
+    duplicate_targets = connection.exec_driver_sql(
+        "SELECT COUNT(*) FROM ("
+        "SELECT target_user_id FROM legacy_user_reconciliation "
+        "GROUP BY target_user_id HAVING COUNT(*) > 1"
+        ") AS duplicates"
+    ).scalar_one()
+    id_conflicts = connection.exec_driver_sql(
+        'SELECT COUNT(*) FROM "user" AS source '
+        "LEFT JOIN legacy_user_reconciliation AS mapping "
+        "ON mapping.source_table = 'user' "
+        "AND mapping.source_user_id = source.id "
+        "WHERE mapping.source_user_id IS NULL "
+        "AND EXISTS (SELECT 1 FROM users AS target WHERE target.id = source.id)"
+    ).scalar_one()
+    email_conflicts = connection.exec_driver_sql(
+        'SELECT COUNT(*) FROM "user" AS source '
+        "LEFT JOIN legacy_user_reconciliation AS mapping "
+        "ON mapping.source_table = 'user' "
+        "AND mapping.source_user_id = source.id "
+        "WHERE mapping.source_user_id IS NULL "
+        "AND EXISTS (SELECT 1 FROM users AS target "
+        "WHERE lower(trim(target.email)) = lower(trim(source.email)))"
+    ).scalar_one()
+    if (
+        invalid_mapping
+        or unmapped
+        or stale_mappings
+        or missing_targets
+        or duplicate_targets
+    ):
+        _legacy_reconciliation_error(
+            legacy_user_count,
+            unmapped + stale_mappings + missing_targets + invalid_mapping,
+            id_conflicts,
+            email_conflicts,
+            mapping_exists,
+        )
+
+
+def _record_legacy_user_reconciliation_revision(connection):
+    applied = connection.execute(
+        text(
+            "SELECT 1 FROM schema_migrations WHERE revision = :revision"
+        ),
+        {"revision": _LEGACY_USER_RECONCILIATION_REVISION},
+    ).first()
+    if not applied:
+        connection.execute(
+            text(
+                "INSERT INTO schema_migrations (revision, applied_at) "
+                "VALUES (:revision, CURRENT_TIMESTAMP)"
+            ),
+            {"revision": _LEGACY_USER_RECONCILIATION_REVISION},
+        )
+
+
+def prepare_legacy_user_reconciliation(engine):
+    """Create mapping schema only, allowing an operator to resolve an old DB."""
+    if engine.dialect.name != "sqlite":
+        raise RuntimeError(
+            "Manual legacy-user mapping preparation is SQLite-only; "
+            "no database changes were applied."
+        )
+    with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if not {"users", "user"}.issubset(tables):
+            raise RuntimeError(
+                "Manual reconciliation preparation requires both users and user "
+                "tables; no database changes were applied."
+            )
+        duplicate_email = _normalized_duplicate_user_emails(connection, tables)
+        if duplicate_email is not None:
+            raise RuntimeError(
+                "Manual reconciliation cannot proceed while either account table "
+                "contains duplicate normalized emails. Resolve those duplicates "
+                "explicitly; no schema changes were applied."
+            )
+        connection.exec_driver_sql(
+            "CREATE TABLE IF NOT EXISTS schema_migrations "
+            "(revision VARCHAR(80) PRIMARY KEY, applied_at DATETIME NOT NULL)"
+        )
+        _ensure_legacy_user_reconciliation_table(connection)
+        _record_legacy_user_reconciliation_revision(connection)
+
+
+def _ensure_unique_sqlite_user_email(connection):
+    """Preserve global user-email uniqueness without deleting existing users."""
+    table_names = {
+        row[0]
+        for row in connection.execute(
+            text(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table'"
+            )
+        ).fetchall()
+    }
+    if "users" not in table_names:
+        return
+
+    index_row = next(
+        (
+            row
+            for row in connection.execute(
+                text("PRAGMA index_list('users')")
+            ).fetchall()
+            if row[1] == "ix_users_email"
+        ),
+        None,
+    )
+    index_sql = connection.execute(
+        text(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type='index' AND name='ix_users_email'"
+        )
+    ).scalar_one_or_none()
+    normalized_expression = (
+        isinstance(index_sql, str)
+        and "lower(trim(email))" in index_sql.lower()
+    )
+    is_unique = index_row is not None and bool(index_row[2])
+    if is_unique and normalized_expression:
+        return
+    if index_row is not None:
+        connection.exec_driver_sql("DROP INDEX ix_users_email")
+    connection.exec_driver_sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email "
+        "ON users (lower(trim(email)))"
     )
 
 
@@ -1097,6 +1540,9 @@ def upgrade_tenant_schema(engine):
 
         try:
             existing_tables = set(inspect(connection).get_table_names())
+            preflight_legacy_user_reconciliation(
+                connection, existing_tables
+            )
             foundation_applied = False
             if "schema_migrations" in existing_tables:
                 foundation_applied = (
@@ -1108,7 +1554,20 @@ def upgrade_tenant_schema(engine):
                     ).first()
                     is not None
                 )
-            if not foundation_applied:
+            active_user_count = (
+                _table_count(connection, "users")
+                if "users" in existing_tables
+                else 0
+            )
+            legacy_user_count = (
+                _table_count(connection, "user")
+                if "user" in existing_tables
+                else 0
+            )
+            needs_legacy_user_copy = (
+                legacy_user_count > 0 and active_user_count == 0
+            )
+            if not foundation_applied or needs_legacy_user_copy:
                 _assert_unambiguous_legacy_ownership(connection, existing_tables)
             connection.commit()
 
@@ -1117,35 +1576,43 @@ def upgrade_tenant_schema(engine):
                     "CREATE TABLE IF NOT EXISTS schema_migrations "
                     "(revision VARCHAR(80) PRIMARY KEY, applied_at DATETIME NOT NULL)"
                 )
+                tables = set(inspect(connection).get_table_names())
                 applied = connection.execute(
                     text(
                         "SELECT 1 FROM schema_migrations WHERE revision = :revision"
                     ),
                     {"revision": _REVISION},
                 ).first()
-                if not applied:
-                    tables = set(inspect(connection).get_table_names())
-                    has_legacy_rows = _has_legacy_rows(connection, tables)
-                    company_row = connection.execute(
-                        text(
-                            "SELECT id FROM companies WHERE slug = 'legacy-workspace'"
-                        )
-                    ).first()
-                    legacy_company_id = (
-                        int(company_row.id)
-                        if company_row
-                        else (
-                            _create_legacy_company(connection)
-                            if has_legacy_rows
-                            else None
-                        )
+                has_legacy_rows = _has_legacy_rows(connection, tables)
+                company_row = connection.execute(
+                    text(
+                        "SELECT id FROM companies WHERE slug = 'legacy-workspace'"
                     )
+                ).first()
+                legacy_company_id = (
+                    int(company_row.id) if company_row else None
+                )
+                if (
+                    has_legacy_rows
+                    and (not applied or needs_legacy_user_copy)
+                    and legacy_company_id is None
+                ):
+                    legacy_company_id = _create_legacy_company(connection)
 
+                if not applied:
                     if "users" in tables:
-                        _migrate_user_table(connection, dialect, legacy_company_id)
-                        _copy_legacy_users(
-                            connection, legacy_company_id, tables
+                        duplicate_email = _normalized_duplicate_user_emails(
+                            connection, tables
                         )
+                        if duplicate_email is not None:
+                            raise RuntimeError(
+                                "Cannot add global user email uniqueness because "
+                                "duplicate normalized email addresses exist: "
+                                f"{duplicate_email!r}. Reconcile them explicitly "
+                                "before retrying."
+                            )
+                        _ensure_unique_sqlite_user_email(connection)
+                        _migrate_user_table(connection, dialect, legacy_company_id)
 
                     for table_name in _TENANT_TABLES:
                         if table_name not in tables:
@@ -1204,6 +1671,27 @@ def upgrade_tenant_schema(engine):
                         ),
                         {"revision": _REVISION},
                     )
+
+                elif needs_legacy_user_copy and "users" in tables:
+                    _migrate_user_table(connection, dialect, legacy_company_id)
+
+                if "users" in tables:
+                    _ensure_legacy_user_reconciliation_table(connection)
+                    tables = set(inspect(connection).get_table_names())
+                    _record_legacy_user_reconciliation_revision(connection)
+                    _copy_legacy_users(connection, legacy_company_id, tables)
+
+                duplicate_email = _normalized_duplicate_user_emails(
+                    connection, tables
+                )
+                if duplicate_email is not None:
+                    raise RuntimeError(
+                        "Cannot add global user email uniqueness because "
+                        "duplicate normalized email addresses exist: "
+                        f"{duplicate_email!r}. Reconcile them explicitly "
+                        "before retrying."
+                    )
+                _ensure_unique_sqlite_user_email(connection)
             _upgrade_tenant_integrity_schema(connection)
         finally:
             if connection.in_transaction():

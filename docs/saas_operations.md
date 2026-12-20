@@ -16,7 +16,18 @@ There is no password reset, account recovery, or email-verification flow, and no
 
 ## Schema migration and deployment
 
-The initial SaaS schema revision is recorded in `schema_migrations`. The explicit initialization command adds tenant keys and operational tables, migrates legacy `business_manager`/`analyst` roles, and assigns pre-existing business data and accounts to the isolated `legacy-workspace`. It does not expose those rows to new registrations. The migration is transactional where supported; SQLite rebuilds the users table to update its role constraint. Web workers do not run schema creation or migrations at startup.
+The initial SaaS schema revision is recorded in `schema_migrations`. The explicit initialization command adds tenant keys and operational tables, migrates legacy `business_manager`/`analyst` roles, and assigns pre-existing business data and accounts to the isolated `legacy-workspace`. It does not expose those rows to new registrations. Legacy accounts are copied only when the active `users` table is empty; account copies and their explicit reconciliation mappings are committed together. Web workers do not run schema creation or migrations at startup.
+
+An existing SQLite database with records in both the legacy `user` and active
+`users` tables but no reconciliation mappings is not classified automatically.
+Initialization stops before changing account data and requires an operator to
+review and map each legacy account. After a verified backup, use
+`python -m scripts.init_db --prepare-legacy-user-reconciliation` to create only
+the mapping schema, add explicit `manually_reconciled` rows for reviewed
+source/target pairs, and rerun initialization. Do not infer identity from
+matching IDs, emails, hashes, or profiles. This preparation command does not
+copy or alter accounts; accounts without an approved existing target need a
+separate operator-controlled transfer. See [database schema and initialization](./database.md#initialization-and-synthetic-fallback) for the mapping procedure and SQL example.
 
 Before deploying an application version that changes the schema:
 

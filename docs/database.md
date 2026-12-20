@@ -272,7 +272,77 @@ python -m scripts.init_db
 
 Initialization creates missing tables, applies compatibility changes, and applies the versioned SaaS tenant migration. Startup demo seeding is controlled by `SEED_DEMO_DATA`; set it to `true` to insert deterministic synthetic sample records only when the database is empty. The sample source is recorded as synthetic under a separate demo workspace. The supplied `.env.example` sets `SEED_DEMO_DATA=false`. Use `python -m scripts.init_db --no-demo` to initialize schema only.
 
-The Phase 0 `user` table is retained; existing accounts are copied into `users` during initialization and old roles are migrated. Existing users and business rows are assigned to `legacy-workspace`, not exposed to newly registered companies. See [SaaS operations and deployment](./saas_operations.md) for migration, backup/restore, scheduled report, and billing provider limitations.
+The Phase 0 `user` table is retained; when `users` is empty, initialization
+copies its accounts and creates one `copied` mapping per account in
+`legacy_user_reconciliation` in the same SQLite transaction. Existing users
+and business rows are assigned to `legacy-workspace`, not exposed to newly
+registered companies. Subsequent initializations validate those mappings and
+leave account fields unchanged.
+
+An older database with rows in both `user` and `users` but no mapping evidence
+is ambiguous. Initialization stops before changing account data; it does not
+infer prior copying from matching IDs, emails, hashes, or profiles. Back up the
+database, inspect both account tables, then explicitly create the mapping
+schema:
+
+```bash
+python -m scripts.init_db --prepare-legacy-user-reconciliation
+```
+
+That command requires both tables and creates only the mapping table and its
+schema revision. It does not create, copy, merge, or modify accounts. After
+reviewing each legacy account and its intended active account, insert one
+mapping per source account. Run all mapping inserts in one SQLite transaction
+after confirming the reviewed source/target pairs:
+
+```sql
+PRAGMA foreign_keys = ON;
+BEGIN IMMEDIATE;
+
+INSERT INTO legacy_user_reconciliation
+    (source_table, source_user_id, target_user_id, resolution_state, migration_revision)
+VALUES
+    ('user', 17, 42, 'manually_reconciled', 'operator-approved-change-id');
+
+-- Repeat the INSERT for every reviewed legacy account, then verify:
+SELECT COUNT(*) AS unmapped_source_accounts
+FROM "user" AS source
+LEFT JOIN legacy_user_reconciliation AS mapping
+  ON mapping.source_table = 'user'
+ AND mapping.source_user_id = source.id
+WHERE mapping.source_user_id IS NULL;
+
+SELECT COUNT(*) AS stale_mappings
+FROM legacy_user_reconciliation AS mapping
+LEFT JOIN "user" AS source
+  ON source.id = mapping.source_user_id
+WHERE mapping.source_table = 'user'
+  AND source.id IS NULL;
+
+SELECT target_user_id, COUNT(*)
+FROM legacy_user_reconciliation
+GROUP BY target_user_id
+HAVING COUNT(*) > 1;
+
+PRAGMA foreign_key_check;
+```
+
+Use the reviewed target ID; never assume that equal IDs or email addresses
+prove identity. The primary key prevents duplicate source mappings, a unique
+constraint prevents multiple legacy accounts mapping to one active account,
+and a foreign key requires the target account to exist. Confirm every `user`
+row is explicitly mapped, the stale-mapping query returns zero, the duplicate
+target query returns no rows, and `PRAGMA foreign_key_check` returns no rows.
+Run `COMMIT` only after all checks pass; otherwise run `ROLLBACK`. Then rerun
+`python -m scripts.init_db --no-demo`. The legacy table and rows remain
+untouched. Accounts that need to be newly copied rather than mapped to an
+existing account require a separately reviewed operator procedure; startup
+does not perform that decision automatically.
+
+PostgreSQL Alembic creates the same mapping schema for parity but does not copy
+legacy accounts. See [SaaS operations and deployment](./saas_operations.md)
+for migration, backup/restore, scheduled report, and billing provider
+limitations.
 
 ## PostgreSQL setup and migrations
 

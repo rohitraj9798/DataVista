@@ -1,8 +1,9 @@
 import csv
+import sqlite3
 from datetime import date, datetime
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from datavista import create_app
@@ -52,6 +53,38 @@ def test_database_schema_has_all_entities_and_foreign_keys(app):
             "sellers",
             "dataset_imports",
         }.issubset(inspector.get_table_names())
+        email_index_sql = db.session.execute(
+            text(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type='index' AND name='ix_users_email'"
+            )
+        ).scalar_one_or_none()
+        assert email_index_sql is not None
+        assert "UNIQUE" in email_index_sql.upper()
+        assert "lower(trim(email))" in email_index_sql.lower()
+        company = Company(name="Unique Email Tenant", slug="unique-email-tenant")
+        db.session.add(company)
+        db.session.flush()
+        db.session.add(
+            User(
+                name="First",
+                email="CaseSensitive@example.test",
+                password_hash="hash",
+                company_id=company.id,
+            )
+        )
+        db.session.commit()
+        db.session.add(
+            User(
+                name="Second",
+                email="casesensitive@example.test",
+                password_hash="hash",
+                company_id=company.id,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
         assert {
             fk["referred_table"] for fk in inspector.get_foreign_keys("orders")
         } == {"customers", "companies"}
@@ -67,6 +100,73 @@ def test_database_schema_has_all_entities_and_foreign_keys(app):
         assert {
             fk["referred_table"] for fk in inspector.get_foreign_keys("reviews")
         } == {"orders", "companies"}
+
+
+def test_initialize_database_preflights_legacy_user_duplicates_before_copy(tmp_path):
+    database_path = tmp_path / "legacy-user-startup.sqlite"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE companies (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                slug TEXT NOT NULL UNIQUE,
+                is_active BOOLEAN NOT NULL DEFAULT 1,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO companies (id, name, slug)
+            VALUES (1, 'Legacy Workspace', 'legacy-workspace');
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                name VARCHAR(80) NOT NULL,
+                email VARCHAR(120) NOT NULL,
+                password_hash VARCHAR(256) NOT NULL
+            );
+            CREATE TABLE user (
+                id INTEGER PRIMARY KEY,
+                name VARCHAR(80) NOT NULL,
+                email VARCHAR(120) NOT NULL,
+                password_hash VARCHAR(256) NOT NULL
+            );
+            INSERT INTO user (id, name, email, password_hash)
+            VALUES (17, 'First', 'Legacy@Example.test', 'hash-1');
+            INSERT INTO user (id, name, email, password_hash)
+            VALUES (18, 'Second', 'legacy@example.test', 'hash-2');
+            """
+        )
+        before_schema = connection.execute(
+            "SELECT name, sql FROM sqlite_master "
+            "WHERE type='table' AND name IN ('users', 'user') ORDER BY name"
+        ).fetchall()
+        before_legacy_users = connection.execute(
+            'SELECT id, name, email, password_hash FROM "user" ORDER BY id'
+        ).fetchall()
+
+    app = create_app(
+        {
+            "TESTING": True,
+            "SECRET_KEY": "test-key",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{database_path}",
+            "AUTO_INIT_DB": False,
+            "SEED_DEMO_DATA": False,
+        }
+    )
+    with app.app_context():
+        with pytest.raises(RuntimeError, match="duplicate normalized email"):
+            initialize_database()
+
+    with sqlite3.connect(database_path) as connection:
+        after_schema = connection.execute(
+            "SELECT name, sql FROM sqlite_master "
+            "WHERE type='table' AND name IN ('users', 'user') ORDER BY name"
+        ).fetchall()
+        assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        after_legacy_users = connection.execute(
+            'SELECT id, name, email, password_hash FROM "user" ORDER BY id'
+        ).fetchall()
+
+    assert after_schema == before_schema
+    assert after_legacy_users == before_legacy_users
 
 
 def test_database_relationships_and_foreign_key_enforcement(app):
