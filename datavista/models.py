@@ -1,12 +1,48 @@
 """SQLAlchemy models for DataVista and the Olist public dataset."""
 
+import re
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from sqlalchemy import and_
-from sqlalchemy.orm import foreign
+from sqlalchemy.orm import foreign, validates
+from werkzeug.utils import secure_filename
 
 from .database_types import UTCDateTime
 from .extensions import db
+
+
+_HEX_CHARACTERS_SQL = (
+    "'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', "
+    "'a', 'b', 'c', 'd', 'e', 'f', 'A', 'B', 'C', 'D', 'E', 'F'"
+)
+
+
+def _hex_string_check(column_name, length):
+    allowed = f"({column_name} IS NULL OR (length({column_name}) = {length} AND "
+    characters = " AND ".join(
+        f"substr({column_name}, {position}, 1) IN ({_HEX_CHARACTERS_SQL})"
+        for position in range(1, length + 1)
+    )
+    return f"{allowed}{characters}))"
+
+
+def _object_key_check():
+    prefix = (
+        "'tenants/' || CAST(company_id AS VARCHAR) "
+        "|| '/temporary-uploads/'"
+    )
+    prefix_length = f"length({prefix})"
+    characters = " AND ".join(
+        "substr(object_key, "
+        f"{prefix_length} + {position}, 1) IN ({_HEX_CHARACTERS_SQL})"
+        for position in range(1, 33)
+    )
+    return (
+        f"length(object_key) = {prefix_length} + 32 "
+        f"AND substr(object_key, 1, {prefix_length}) = {prefix} "
+        f"AND {characters}"
+    )
 
 
 class Company(db.Model):
@@ -293,6 +329,240 @@ class DatasetImport(TenantScopedMixin, db.Model):
     sales_rows = db.relationship(
         "ImportedSale", back_populates="dataset_import", cascade="all, delete-orphan"
     )
+
+
+def _new_stored_object_key(context):
+    company_id = context.get_current_parameters().get("company_id")
+    if company_id is None:
+        raise ValueError("A company is required to generate an object key.")
+    return StoredObject.new_object_key(company_id)
+
+
+class StoredObject(TenantScopedMixin, db.Model):
+    """Tenant-owned metadata for short-lived uploaded objects.
+
+    The storage key identifies an object; it is not an authorization credential.
+    """
+
+    __tablename__ = "stored_objects"
+    __table_args__ = (
+        db.CheckConstraint(
+            _object_key_check(),
+            name="ck_stored_objects_object_key_format",
+        ),
+        db.CheckConstraint(
+            "storage_provider = 'cloudflare_r2'",
+            name="ck_stored_objects_storage_provider",
+        ),
+        db.CheckConstraint(
+            "purpose = 'temporary_upload'",
+            name="ck_stored_objects_purpose",
+        ),
+        db.CheckConstraint(
+            "lifecycle_status IN "
+            "('pending', 'uploaded', 'processing', 'consumed', "
+            "'delete_pending', 'deleted', 'failed')",
+            name="ck_stored_objects_lifecycle_status",
+        ),
+        db.CheckConstraint(
+            "verified_size_bytes IS NULL OR verified_size_bytes >= 0",
+            name="ck_stored_objects_verified_size",
+        ),
+        db.CheckConstraint(
+            _hex_string_check("checksum_sha256", 64),
+            name="ck_stored_objects_checksum_sha256_hex",
+        ),
+        db.CheckConstraint(
+            "expires_at > created_at",
+            name="ck_stored_objects_expiry_after_creation",
+        ),
+        db.CheckConstraint(
+            "lifecycle_status NOT IN ('uploaded', 'processing', 'consumed') OR "
+            "(upload_completed_at IS NOT NULL AND "
+            "verified_content_type IS NOT NULL AND verified_size_bytes IS NOT NULL)",
+            name="ck_stored_objects_uploaded_metadata",
+        ),
+        db.CheckConstraint(
+            "lifecycle_status != 'consumed' OR import_completed_at IS NOT NULL",
+            name="ck_stored_objects_consumed_timestamp",
+        ),
+        db.CheckConstraint(
+            "lifecycle_status != 'deleted' OR deleted_at IS NOT NULL",
+            name="ck_stored_objects_deleted_timestamp",
+        ),
+        db.UniqueConstraint("object_key", name="uq_stored_objects_object_key"),
+        db.ForeignKeyConstraint(
+            ["company_id", "dataset_import_id"],
+            ["dataset_imports.company_id", "dataset_imports.id"],
+            name="fk_stored_objects_company_dataset",
+        ),
+        db.ForeignKeyConstraint(
+            ["company_id", "created_by_user_id"],
+            ["users.company_id", "users.id"],
+            name="fk_stored_objects_company_creator",
+        ),
+        db.Index(
+            "ix_stored_objects_lifecycle_expires_at",
+            "lifecycle_status",
+            "expires_at",
+        ),
+    )
+
+    _LIFECYCLE_TRANSITIONS = {
+        "pending": frozenset({"uploaded", "delete_pending", "failed"}),
+        "uploaded": frozenset({"processing", "delete_pending", "failed"}),
+        "processing": frozenset({"consumed", "delete_pending", "failed"}),
+        "consumed": frozenset({"delete_pending"}),
+        "delete_pending": frozenset({"deleted"}),
+        "failed": frozenset({"delete_pending"}),
+        "deleted": frozenset(),
+    }
+
+    @staticmethod
+    def new_object_key(company_id):
+        return f"tenants/{company_id}/temporary-uploads/{uuid4().hex}"
+
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    company_id = db.Column(
+        db.Integer,
+        db.ForeignKey("companies.id", name="fk_stored_objects_company"),
+        nullable=False,
+        index=True,
+    )
+    dataset_import_id = db.Column(db.Integer, index=True)
+    created_by_user_id = db.Column(db.Integer, index=True)
+    object_key = db.Column(
+        db.String(512), nullable=False, default=_new_stored_object_key
+    )
+    storage_provider = db.Column(
+        db.String(32),
+        nullable=False,
+        default="cloudflare_r2",
+        server_default="cloudflare_r2",
+    )
+    purpose = db.Column(
+        db.String(32),
+        nullable=False,
+        default="temporary_upload",
+        server_default="temporary_upload",
+    )
+    lifecycle_status = db.Column(
+        db.String(24),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+    )
+    original_filename = db.Column(db.String(255))
+    verified_content_type = db.Column(db.String(127))
+    verified_size_bytes = db.Column(db.BigInteger)
+    checksum_sha256 = db.Column(db.String(64))
+    created_at = db.Column(
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    expires_at = db.Column(UTCDateTime(), nullable=False)
+    upload_completed_at = db.Column(UTCDateTime())
+    import_completed_at = db.Column(UTCDateTime())
+    deleted_at = db.Column(UTCDateTime())
+
+    @validates("object_key")
+    def _validate_object_key(self, key, value):
+        if not isinstance(value, str) or len(value) > 512:
+            raise ValueError("The stored object key is invalid.")
+        match = re.fullmatch(
+            r"tenants/([1-9][0-9]*)/temporary-uploads/([0-9a-f]{32})",
+            value,
+        )
+        if match is None or (
+            self.company_id is not None
+            and int(match.group(1)) != self.company_id
+        ):
+            raise ValueError(
+                "The stored object key must match its tenant and generated-key format."
+            )
+        return value
+
+    def validate_object_key_for_tenant(self):
+        if self.object_key is None:
+            self.object_key = self.new_object_key(self.company_id)
+        self._validate_object_key("object_key", self.object_key)
+
+    @validates("original_filename")
+    def _sanitize_original_filename(self, key, value):
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("The original filename must be text.")
+        safe_name = secure_filename(value)
+        if not safe_name or len(safe_name) > 255:
+            raise ValueError("The original filename is invalid.")
+        return safe_name
+
+    @validates("verified_content_type")
+    def _validate_verified_content_type(self, key, value):
+        if value is None:
+            return None
+        if (
+            not isinstance(value, str)
+            or len(value) > 127
+            or not re.fullmatch(
+                r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+",
+                value,
+            )
+        ):
+            raise ValueError("The verified content type is invalid.")
+        return value.lower()
+
+    @validates("checksum_sha256")
+    def _validate_checksum_sha256(self, key, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", value
+        ):
+            raise ValueError(
+                "The SHA-256 checksum must contain 64 hexadecimal characters."
+            )
+        return value.lower()
+
+    @validates("lifecycle_status")
+    def _validate_lifecycle_status(self, key, value):
+        if value not in self._LIFECYCLE_TRANSITIONS:
+            raise ValueError("The stored object lifecycle status is invalid.")
+        previous_status = self.lifecycle_status or "pending"
+        if value == previous_status:
+            return value
+        if (
+            not getattr(self, "_transition_in_progress", False)
+            or value not in self._LIFECYCLE_TRANSITIONS[previous_status]
+        ):
+            raise ValueError(
+                f"Stored object cannot transition from {previous_status} to {value}."
+            )
+        return value
+
+    def transition_to(self, lifecycle_status, at=None):
+        """Validate a lifecycle transition and set its corresponding timestamp."""
+        current_status = self.lifecycle_status or "pending"
+        if lifecycle_status not in self._LIFECYCLE_TRANSITIONS:
+            raise ValueError("The stored object lifecycle status is invalid.")
+        if lifecycle_status not in self._LIFECYCLE_TRANSITIONS[current_status]:
+            raise ValueError(
+                f"Stored object cannot transition from {current_status} "
+                f"to {lifecycle_status}."
+            )
+
+        timestamp = at or datetime.now(timezone.utc)
+        self._transition_in_progress = True
+        try:
+            self.lifecycle_status = lifecycle_status
+        finally:
+            self._transition_in_progress = False
+        if lifecycle_status == "uploaded":
+            self.upload_completed_at = timestamp
+        elif lifecycle_status == "consumed":
+            self.import_completed_at = timestamp
+        elif lifecycle_status == "deleted":
+            self.deleted_at = timestamp
 
 
 class ImportedSale(TenantScopedMixin, db.Model):

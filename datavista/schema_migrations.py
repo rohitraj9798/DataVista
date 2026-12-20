@@ -1,12 +1,20 @@
 """Versioned, additive migrations for existing DataVista databases."""
 
 from sqlalchemy import MetaData, Table, insert, inspect, literal, select, text
-from sqlalchemy.schema import CheckConstraint, CreateIndex, CreateTable, ForeignKeyConstraint, UniqueConstraint
+from sqlalchemy.schema import (
+    CheckConstraint,
+    CreateIndex,
+    CreateTable,
+    ForeignKeyConstraint,
+    UniqueConstraint,
+)
 
 from .extensions import db
 
 _REVISION = "20261214_saas_tenant_foundation"
 _INTEGRITY_REVISION = "20261215_tenant_integrity_constraints"
+_OBJECT_METADATA_REVISION = "20261218_temporary_object_metadata"
+_ADDITIONAL_TENANT_TABLES = ("stored_objects",)
 _TENANT_TABLES = (
     "users",
     "customers",
@@ -45,6 +53,8 @@ _BUSINESS_RELATIONSHIPS = (
     ("payments", "order_id", "orders", "id"),
     ("reviews", "order_id", "orders", "id"),
     ("imported_sales", "dataset_import_id", "dataset_imports", "id"),
+    ("stored_objects", "dataset_import_id", "dataset_imports", "id"),
+    ("stored_objects", "created_by_user_id", "users", "id"),
     ("scheduled_reports", "dataset_import_id", "dataset_imports", "id"),
     ("company_invites", "invited_by_user_id", "users", "id"),
     ("audit_logs", "actor_user_id", "users", "id"),
@@ -76,6 +86,7 @@ _EXPECTED_UNIQUES = {
     "order_items": (("order_id", "item_number"),),
     "payments": (("order_id", "sequence"),),
     "imported_sales": (("dataset_import_id", "source_row"),),
+    "stored_objects": (("object_key",),),
     "scheduled_reports": (
         ("company_id", "dataset_import_id", "cadence", "period_start"),
     ),
@@ -178,8 +189,10 @@ def _sqlite_unique_groups(connection, table_name):
 
 def _integrity_migration_preflight(connection, tables):
     issues = []
-    for table_name in _TENANT_TABLES:
+    for table_name in (*_TENANT_TABLES, *_ADDITIONAL_TENANT_TABLES):
         if table_name not in tables:
+            if table_name in _ADDITIONAL_TENANT_TABLES:
+                continue
             issues.append(f"missing tenant table {table_name}")
             continue
         columns = _column_names(connection, table_name)
@@ -202,6 +215,8 @@ def _integrity_migration_preflight(connection, tables):
             )
 
     for child, child_column, parent, parent_column in _BUSINESS_RELATIONSHIPS:
+        if child in _ADDITIONAL_TENANT_TABLES and child not in tables:
+            continue
         if child not in tables or parent not in tables:
             issues.append(f"missing relationship table for {child}.{child_column}")
             continue
@@ -758,6 +773,234 @@ def _upgrade_tenant_integrity_schema(connection):
         raise
 
 
+def _assert_stored_object_metadata_schema(connection):
+    from .models import StoredObject
+
+    inspector = inspect(connection)
+    if "stored_objects" not in set(inspector.get_table_names()):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: stored_objects is missing."
+        )
+
+    columns = {
+        column["name"]: column
+        for column in inspector.get_columns("stored_objects")
+    }
+    required_columns = {
+        "id",
+        "company_id",
+        "dataset_import_id",
+        "created_by_user_id",
+        "object_key",
+        "storage_provider",
+        "purpose",
+        "lifecycle_status",
+        "original_filename",
+        "verified_content_type",
+        "verified_size_bytes",
+        "checksum_sha256",
+        "created_at",
+        "expires_at",
+        "upload_completed_at",
+        "import_completed_at",
+        "deleted_at",
+    }
+    if not required_columns.issubset(columns):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: required columns are missing."
+        )
+    required_nonnullable_columns = {
+        "id",
+        "company_id",
+        "object_key",
+        "storage_provider",
+        "purpose",
+        "lifecycle_status",
+        "created_at",
+        "expires_at",
+    }
+    optional_columns = {
+        "dataset_import_id",
+        "created_by_user_id",
+        "original_filename",
+        "verified_content_type",
+        "verified_size_bytes",
+        "checksum_sha256",
+        "upload_completed_at",
+        "import_completed_at",
+        "deleted_at",
+    }
+    if (
+        any(columns[name]["nullable"] for name in required_nonnullable_columns)
+        or any(not columns[name]["nullable"] for name in optional_columns)
+    ):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: column nullability "
+            "does not match the model."
+        )
+    expected_types = {
+        "id": "VARCHAR(36)",
+        "company_id": "INTEGER",
+        "dataset_import_id": "INTEGER",
+        "created_by_user_id": "INTEGER",
+        "object_key": "VARCHAR(512)",
+        "storage_provider": "VARCHAR(32)",
+        "purpose": "VARCHAR(32)",
+        "lifecycle_status": "VARCHAR(24)",
+        "original_filename": "VARCHAR(255)",
+        "verified_content_type": "VARCHAR(127)",
+        "verified_size_bytes": "BIGINT",
+        "checksum_sha256": "VARCHAR(64)",
+        "created_at": "DATETIME",
+        "expires_at": "DATETIME",
+        "upload_completed_at": "DATETIME",
+        "import_completed_at": "DATETIME",
+        "deleted_at": "DATETIME",
+    }
+    if any(
+        str(columns[name]["type"]).upper() != expected_type
+        for name, expected_type in expected_types.items()
+    ):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: column types "
+            "do not match the model."
+        )
+    primary_key = inspector.get_pk_constraint("stored_objects")
+    if primary_key["constrained_columns"] != ["id"]:
+        raise RuntimeError(
+            "Temporary object metadata migration failed: the primary key is invalid."
+        )
+
+    def normalize_sql(expression):
+        return " ".join(expression.lower().split())
+
+    expected_checks = {
+        constraint.name: normalize_sql(
+            str(
+                constraint.sqltext.compile(
+                    dialect=connection.dialect,
+                    compile_kwargs={"literal_binds": True},
+                )
+            )
+        )
+        for constraint in StoredObject.__table__.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    actual_checks = {
+        constraint["name"]: normalize_sql(constraint["sqltext"])
+        for constraint in inspector.get_check_constraints("stored_objects")
+    }
+    if any(actual_checks.get(name) != expression for name, expression in expected_checks.items()):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: required check constraints "
+            "are missing or mismatched."
+        )
+
+    foreign_keys = inspector.get_foreign_keys("stored_objects")
+    actual_foreign_keys = {
+        (
+            foreign_key["referred_table"],
+            frozenset(
+                zip(
+                    foreign_key["constrained_columns"],
+                    foreign_key["referred_columns"],
+                )
+            ),
+        )
+        for foreign_key in foreign_keys
+    }
+    expected_foreign_keys = {
+        ("companies", frozenset({("company_id", "id")})),
+        (
+            "dataset_imports",
+            frozenset(
+                {
+                    ("company_id", "company_id"),
+                    ("dataset_import_id", "id"),
+                }
+            ),
+        ),
+        (
+            "users",
+            frozenset(
+                {
+                    ("company_id", "company_id"),
+                    ("created_by_user_id", "id"),
+                }
+            ),
+        ),
+    }
+    if not expected_foreign_keys.issubset(actual_foreign_keys):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: tenant-aware foreign keys "
+            "are missing."
+        )
+
+    unique_groups = {
+        tuple(constraint["column_names"])
+        for constraint in inspector.get_unique_constraints("stored_objects")
+    }
+    unique_groups.update(
+        tuple(index["column_names"])
+        for index in inspector.get_indexes("stored_objects")
+        if index["unique"]
+    )
+    if ("object_key",) not in unique_groups:
+        raise RuntimeError(
+            "Temporary object metadata migration failed: object_key must be unique."
+        )
+
+    indexes = {
+        index["name"]: tuple(index["column_names"])
+        for index in inspector.get_indexes("stored_objects")
+    }
+    expected_indexes = {
+        "ix_stored_objects_company_id": ("company_id",),
+        "ix_stored_objects_dataset_import_id": ("dataset_import_id",),
+        "ix_stored_objects_created_by_user_id": ("created_by_user_id",),
+        "ix_stored_objects_lifecycle_expires_at": (
+            "lifecycle_status",
+            "expires_at",
+        ),
+    }
+    if any(indexes.get(name) != columns for name, columns in expected_indexes.items()):
+        raise RuntimeError(
+            "Temporary object metadata migration failed: required indexes are missing."
+        )
+
+
+def _upgrade_stored_object_metadata_schema(engine):
+    from .models import StoredObject
+
+    with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if "schema_migrations" not in tables:
+            raise RuntimeError(
+                "Temporary object metadata migration requires schema_migrations."
+            )
+        applied = (
+            connection.execute(
+                text("SELECT 1 FROM schema_migrations WHERE revision = :revision"),
+                {"revision": _OBJECT_METADATA_REVISION},
+            ).first()
+            is not None
+        )
+        table_exists = "stored_objects" in tables
+        if not applied and not table_exists:
+            StoredObject.__table__.create(connection, checkfirst=True)
+            for index in StoredObject.__table__.indexes:
+                index.create(bind=connection, checkfirst=True)
+        _assert_stored_object_metadata_schema(connection)
+        if not applied:
+            connection.execute(
+                text(
+                    "INSERT INTO schema_migrations (revision, applied_at) "
+                    "VALUES (:revision, CURRENT_TIMESTAMP)"
+                ),
+                {"revision": _OBJECT_METADATA_REVISION},
+            )
+
+
 def upgrade_tenant_schema(engine):
     """Apply the tenant foundation once and assign pre-existing rows to a legacy tenant."""
     dialect = engine.dialect.name
@@ -885,3 +1128,4 @@ def upgrade_tenant_schema(engine):
                 connection.rollback()
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
             connection.commit()
+    _upgrade_stored_object_metadata_schema(engine)

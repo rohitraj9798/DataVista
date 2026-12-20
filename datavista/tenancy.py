@@ -14,6 +14,7 @@ from .models import (
     Payment,
     Review,
     ScheduledReport,
+    StoredObject,
     TenantScopedMixin,
     User,
 )
@@ -34,6 +35,10 @@ _RELATED_TENANT_RECORDS = {
     Review: (("order", "order_id", "orders"),),
     ImportedSale: (("dataset_import", "dataset_import_id", "dataset_imports"),),
     ScheduledReport: (("dataset_import", "dataset_import_id", "dataset_imports"),),
+    StoredObject: (
+        ("dataset_import", "dataset_import_id", "dataset_imports"),
+        ("created_by", "created_by_user_id", "users"),
+    ),
     CompanyInvite: (("invited_by", "invited_by_user_id", "users"),),
     AuditLog: (("actor", "actor_user_id", "users"),),
     ErrorEvent: (("actor", "actor_user_id", "users"),),
@@ -113,6 +118,8 @@ def _enforce_tenant_writes(session_, flush_context, instances):
             raise TenantIsolationError("Cross-company writes are not permitted.")
         if entity_company_id != entity.company_id:
             raise TenantIsolationError("Cross-company writes are not permitted.")
+        if isinstance(entity, StoredObject):
+            entity.validate_object_key_for_tenant()
         tenant_entities.append((entity, entity_company_id))
 
     for entity, entity_company_id in tenant_entities:
