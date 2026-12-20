@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from openpyxl import load_workbook
@@ -265,6 +265,15 @@ def test_report_export_byte_limits_and_excel_temporary_file_cleanup(
 def test_report_export_response_byte_limit_boundaries(app, monkeypatch):
     dataset_id, user_id = _seed(app)
     client = _client(app, user_id)
+    original_workbook = reporting.Workbook
+
+    def workbook_with_stable_metadata():
+        workbook = original_workbook()
+        workbook.properties.created = datetime(2000, 1, 1)
+        workbook.properties.modified = datetime(2000, 1, 1)
+        return workbook
+
+    monkeypatch.setattr(reporting, "Workbook", workbook_with_stable_metadata)
     base = f"/api/reports/export.csv?dataset_id={dataset_id}"
     paths = (
         base,
