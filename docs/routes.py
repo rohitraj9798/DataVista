@@ -1593,6 +1593,35 @@ def validate_temporary_upload():
         return jsonify(error="Temporary upload not found."), 404
     if record.lifecycle_status not in {"pending", "uploaded"}:
         return jsonify(error="This temporary upload cannot be validated."), 409
+    rate_limit_key = (
+        f"temporary-upload-validate:company:{g.current_user.company_id}:"
+        f"user:{g.current_user.id}"
+    )
+    retry_after = consume_rate_limits(
+        [
+            (
+                rate_limit_key,
+                current_app.config["TEMP_UPLOAD_VALIDATE_LIMIT"],
+                current_app.config["TEMP_UPLOAD_RATE_WINDOW_SECONDS"],
+            ),
+            (
+                f"{rate_limit_key}:upload:{record.id}",
+                current_app.config["TEMP_UPLOAD_VALIDATE_LIMIT"],
+                current_app.config["TEMP_UPLOAD_RATE_WINDOW_SECONDS"],
+            ),
+            (
+                f"temporary-upload-validate:ip:{_client_address()}",
+                current_app.config["TEMP_UPLOAD_VALIDATE_LIMIT"] * 3,
+                current_app.config["TEMP_UPLOAD_RATE_WINDOW_SECONDS"],
+            ),
+        ]
+    )
+    if retry_after:
+        return (
+            jsonify(error="Too many validation requests. Please try again later."),
+            429,
+            _rate_limit_headers(retry_after),
+        )
     storage, failure = _storage_or_response()
     if failure:
         return failure

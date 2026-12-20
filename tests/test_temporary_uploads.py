@@ -160,14 +160,32 @@ def test_upload_requires_auth_role_and_csrf(app):
         json={"filename": "sales.csv", "content_type": "text/csv", "size_bytes": 1},
         headers={"X-CSRFToken": anonymous_csrf.group(1).decode()},
     ).status_code == 401
+    refreshed_login_page = anonymous.get("/login")
+    refreshed_csrf = re.search(
+        rb'<meta name="csrf-token" content="([^"]+)"', refreshed_login_page.data
+    )
+    assert refreshed_csrf is not None
+    assert anonymous.post(
+        "/api/uploads/validate",
+        json={"upload_id": str(uuid4())},
+        headers={"X-CSRFToken": refreshed_csrf.group(1).decode()},
+    ).status_code == 401
 
     viewer_id, viewer_company = _new_user(app, role="viewer")
     viewer, viewer_headers = _client(app, viewer_id, viewer_company)
     assert _initiate(viewer, viewer_headers).status_code == 403
+    assert viewer.post(
+        "/api/uploads/validate",
+        json={"upload_id": str(uuid4())},
+        headers=viewer_headers,
+    ).status_code == 403
 
     owner_id, owner_company = _new_user(app)
     owner, owner_headers = _client(app, owner_id, owner_company)
     assert _initiate(owner, {}).status_code == 400
+    assert owner.post(
+        "/api/uploads/validate", json={"upload_id": str(uuid4())}
+    ).status_code == 400
     assert _initiate(owner, owner_headers).status_code == 201
 
 
@@ -243,6 +261,15 @@ def test_tenant_isolation_and_completion_rejects_client_object_keys(app):
         headers=other_headers,
     )
     assert cross_tenant.status_code == 404
+    storage = app.extensions["datavista_object_storage"]
+    download_count = len(storage.download_limits)
+    cross_tenant_validation = other.post(
+        "/api/uploads/validate",
+        json={"upload_id": upload_id},
+        headers=other_headers,
+    )
+    assert cross_tenant_validation.status_code == 404
+    assert len(storage.download_limits) == download_count
     rejected_key = owner.post(
         "/api/uploads/complete",
         json={"upload_id": upload_id, "object_key": "tenants/1/private"},
@@ -511,6 +538,68 @@ def test_initiation_rate_limit_is_enforced(app):
     client, headers = _client(app, user_id, company_id)
     assert _initiate(client, headers).status_code == 201
     assert _initiate(client, headers).status_code == 429
+
+
+def test_validation_rate_limit_prevents_repeated_storage_reads(app):
+    app.config["TEMP_UPLOAD_VALIDATE_LIMIT"] = 1
+    user_id, company_id = _new_user(app)
+    client, headers = _client(app, user_id, company_id)
+    upload_id, _, validated = _upload_and_validate(app, client, headers)
+    assert validated.status_code == 200
+
+    storage = app.extensions["datavista_object_storage"]
+    first_download_count = len(storage.download_limits)
+    retry = client.post(
+        "/api/uploads/validate",
+        json={"upload_id": upload_id},
+        headers=headers,
+    )
+
+    assert retry.status_code == 429
+    assert retry.headers["Retry-After"]
+    assert len(storage.download_limits) == first_download_count
+
+    second_initiated = _initiate(client, headers)
+    assert second_initiated.status_code == 201
+    second_upload_id = second_initiated.get_json()["upload_id"]
+    storage.put_latest(_CSV)
+    user_retry = client.post(
+        "/api/uploads/validate",
+        json={"upload_id": second_upload_id},
+        headers=headers,
+    )
+    assert user_retry.status_code == 429
+    assert len(storage.download_limits) == first_download_count
+
+
+def test_validation_rate_limits_are_scoped_to_user_and_tenant(app):
+    app.config["TEMP_UPLOAD_VALIDATE_LIMIT"] = 1
+    first_id, first_company = _new_user(app)
+    first_client, first_headers = _client(app, first_id, first_company)
+    assert _upload_and_validate(app, first_client, first_headers)[2].status_code == 200
+
+    second_id, second_company = _new_user(
+        app, company_name="Independent Validation Tenant"
+    )
+    second_client, second_headers = _client(app, second_id, second_company)
+    assert _upload_and_validate(app, second_client, second_headers)[2].status_code == 200
+
+
+def test_validation_rate_limit_has_ip_bucket(app):
+    app.config["TEMP_UPLOAD_VALIDATE_LIMIT"] = 1
+    for index in range(3):
+        user_id, company_id = _new_user(
+            app,
+            company_name=f"IP Limit Tenant {index}" if index else None,
+        )
+        client, headers = _client(app, user_id, company_id)
+        _, _, validated = _upload_and_validate(app, client, headers)
+        assert validated.status_code == 200
+
+    fourth_id, fourth_company = _new_user(app, company_name="Fourth IP Tenant")
+    fourth_client, fourth_headers = _client(app, fourth_id, fourth_company)
+    _, _, validated = _upload_and_validate(app, fourth_client, fourth_headers)
+    assert validated.status_code == 429
 
 
 def test_deployment_mode_never_uses_legacy_multipart_upload_routes(app):

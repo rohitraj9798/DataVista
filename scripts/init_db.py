@@ -23,8 +23,10 @@ def main():
         parser.error("--seed-demo and --no-demo cannot be used together.")
 
     app = create_app({"AUTO_INIT_DB": False})
-    if app.config["DATAVISTA_ENV"] == "production" and args.seed_demo:
-        parser.error("Synthetic demo data cannot be seeded in production.")
+    if app.config["DATAVISTA_ENV"] in {"preview", "production"} and args.seed_demo:
+        parser.error(
+            "Synthetic demo data cannot be seeded in Preview or Production."
+        )
     seed_demo = not args.no_demo and (
         args.seed_demo or app.config["SEED_DEMO_DATA"]
     )

@@ -13,6 +13,7 @@ from scripts import init_db
 
 _ENVIRONMENT_SETTINGS = (
     "DATAVISTA_ENV",
+    "DATAVISTA_RESOURCE_ENV",
     "DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES",
     "SECRET_KEY",
     "DATABASE_URL",
@@ -38,6 +39,9 @@ _ENVIRONMENT_SETTINGS = (
     "AUTH_INVITATION_IP_LIMIT",
     "AUTH_INVITATION_ACCEPT_LIMIT",
     "AUTH_INVITATION_WINDOW_SECONDS",
+    "TEMP_UPLOAD_INITIATE_LIMIT",
+    "TEMP_UPLOAD_RATE_WINDOW_SECONDS",
+    "TEMP_UPLOAD_VALIDATE_LIMIT",
 )
 
 
@@ -92,6 +96,97 @@ def test_valid_production_secret_and_secure_defaults(monkeypatch):
     assert app.config["SESSION_COOKIE_HTTPONLY"] is True
     assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
     assert app.config["AUTO_INIT_DB"] is False
+
+
+def test_preview_requires_a_strong_secret(monkeypatch):
+    _isolate_vercel_environment(
+        monkeypatch, "preview", "postgresql+psycopg://localhost/datavista_preview"
+    )
+    monkeypatch.setenv("SECRET_KEY", "short")
+
+    with pytest.raises(
+        RuntimeError, match="Vercel Preview requires a strong SECRET_KEY"
+    ):
+        create_app()
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "abcdefghijklmnopqrstuvwx" * 3,
+        "password-password-password-password-password-password-password",
+    ],
+)
+def test_production_rejects_predictable_repeating_secrets(monkeypatch, secret):
+    _isolate_environment(monkeypatch, "production")
+    monkeypatch.setenv("SECRET_KEY", secret)
+
+    with pytest.raises(RuntimeError, match="Production requires a strong SECRET_KEY"):
+        create_app()
+
+
+def test_preview_forces_secure_settings_even_if_overridden(monkeypatch):
+    _isolate_vercel_environment(
+        monkeypatch, "preview", "postgresql+psycopg://localhost/datavista_preview"
+    )
+    secret_key = _valid_secret()
+    monkeypatch.setenv("SECRET_KEY", secret_key)
+    monkeypatch.setenv("FLASK_DEBUG", "true")
+    monkeypatch.setenv("SEED_DEMO_DATA", "true")
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+
+    app = create_app(
+        {
+            "DEBUG": True,
+            "SEED_DEMO_DATA": True,
+            "SESSION_COOKIE_SECURE": False,
+            "AUTO_INIT_DB": True,
+            "DATAVISTA_ENV": "development",
+            "DATAVISTA_RESOURCE_ENV": "development",
+        }
+    )
+
+    assert app.config["DATAVISTA_ENV"] == "preview"
+    assert app.config["DATAVISTA_RESOURCE_ENV"] == "preview"
+    assert app.config["DEBUG"] is False
+    assert app.config["SEED_DEMO_DATA"] is False
+    assert app.config["SESSION_COOKIE_SECURE"] is True
+    assert app.config["AUTO_INIT_DB"] is False
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("DATAVISTA_ENV", "require explicit DATAVISTA_ENV"),
+        ("DATAVISTA_RESOURCE_ENV", "require DATAVISTA_RESOURCE_ENV"),
+    ],
+)
+def test_vercel_deployments_require_explicit_environment_markers(
+    monkeypatch, name, message
+):
+    _isolate_vercel_environment(
+        monkeypatch, "preview", "postgresql+psycopg://localhost/datavista_preview"
+    )
+    monkeypatch.delenv(name)
+
+    with pytest.raises(RuntimeError, match=message):
+        create_app()
+
+
+def test_vercel_deployment_rejects_environment_marker_mismatches(monkeypatch):
+    _isolate_vercel_environment(
+        monkeypatch, "preview", "postgresql+psycopg://localhost/datavista_preview"
+    )
+    monkeypatch.setenv("DATAVISTA_ENV", "production")
+    with pytest.raises(RuntimeError, match="DATAVISTA_ENV must match VERCEL_ENV"):
+        create_app()
+
+    monkeypatch.setenv("DATAVISTA_ENV", "preview")
+    monkeypatch.setenv("DATAVISTA_RESOURCE_ENV", "production")
+    with pytest.raises(
+        RuntimeError, match="DATAVISTA_RESOURCE_ENV must match VERCEL_ENV"
+    ):
+        create_app()
 
 
 def test_csp_allows_only_the_validated_r2_endpoint(monkeypatch):
@@ -322,11 +417,9 @@ def test_test_configuration_can_override_database_url(monkeypatch):
 
 
 def _isolate_vercel_environment(monkeypatch, vercel_environment, database_url=None):
-    datavista_environment = (
-        "production" if vercel_environment == "production" else "development"
-    )
-    _isolate_environment(monkeypatch, datavista_environment)
+    _isolate_environment(monkeypatch, vercel_environment)
     monkeypatch.setenv("VERCEL_ENV", vercel_environment)
+    monkeypatch.setenv("DATAVISTA_RESOURCE_ENV", vercel_environment)
     monkeypatch.setenv("SECRET_KEY", _valid_secret())
     monkeypatch.setenv("DATAVISTA_R2_ACCOUNT_ID", "0123456789abcdef0123456789abcdef")
     monkeypatch.setenv("DATAVISTA_R2_BUCKET", "datavista-test-bucket")
@@ -496,6 +589,22 @@ def test_production_init_command_rejects_demo_seeding(monkeypatch):
     initialize.assert_not_called()
 
 
+def test_preview_init_command_rejects_demo_seeding(monkeypatch):
+    _isolate_vercel_environment(
+        monkeypatch,
+        "preview",
+        "postgresql+psycopg://localhost/datavista_preview",
+    )
+    initialize = Mock()
+    monkeypatch.setattr(init_db, "initialize_database", initialize)
+    monkeypatch.setattr(sys, "argv", ["scripts.init_db", "--seed-demo"])
+
+    with pytest.raises(SystemExit):
+        init_db.main()
+
+    initialize.assert_not_called()
+
+
 def test_authentication_rate_limits_are_configurable_from_environment(monkeypatch):
     _isolate_environment(monkeypatch, "test")
     monkeypatch.setenv("AUTH_LOGIN_ACCOUNT_IP_LIMIT", "7")
@@ -507,6 +616,18 @@ def test_authentication_rate_limits_are_configurable_from_environment(monkeypatc
     assert app.config["AUTH_LOGIN_ACCOUNT_IP_LIMIT"] == 7
     assert app.config["AUTH_LOGIN_IP_LIMIT"] == 25
     assert app.config["AUTH_LOGIN_WINDOW_SECONDS"] == 600
+
+
+def test_upload_validation_rate_limit_is_configurable_and_bounded(monkeypatch):
+    _isolate_environment(monkeypatch, "test")
+    monkeypatch.setenv("TEMP_UPLOAD_VALIDATE_LIMIT", "8")
+
+    app = create_app({"AUTO_INIT_DB": False})
+
+    assert app.config["TEMP_UPLOAD_VALIDATE_LIMIT"] == 8
+    monkeypatch.setenv("TEMP_UPLOAD_VALIDATE_LIMIT", "101")
+    with pytest.raises(RuntimeError, match="TEMP_UPLOAD_VALIDATE_LIMIT"):
+        create_app({"AUTO_INIT_DB": False})
 
 
 def test_invalid_authentication_rate_limit_configuration_fails_safely(monkeypatch):

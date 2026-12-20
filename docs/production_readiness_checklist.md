@@ -9,6 +9,10 @@ An automated test pass does not make an unchecked production item complete.
       process, and artifact provenance.
 - [ ] Confirm `DATAVISTA_ENV=production`; verify strong `SECRET_KEY` is present
       in the secret manager and not in source control or logs.
+- [ ] For Vercel Preview and Production, confirm `DATAVISTA_ENV` and
+      `DATAVISTA_RESOURCE_ENV` match `VERCEL_ENV`. Manually verify Preview and
+      Production point to separate intended Neon resources and R2 buckets;
+      matching marker values alone do not prove resource isolation.
 - [ ] Confirm debug is off, demo seeding is off, secure cookies are on, and
       worker startup does not initialize or migrate the database.
 - [ ] Run `python -m scripts.init_db --no-demo` only as an approved one-off

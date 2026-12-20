@@ -1,5 +1,6 @@
 """Application factory and Flask configuration for DataVista."""
 
+import math
 import os
 import secrets
 from datetime import timedelta
@@ -133,6 +134,20 @@ def _is_strong_production_secret(value):
         return False
     if len(set(value)) < 24 or any(character.isspace() for character in value):
         return False
+    for period in range(1, len(value) // 2 + 1):
+        if len(value) % period == 0 and value == value[:period] * (
+            len(value) // period
+        ):
+            return False
+    frequencies = {}
+    for character in value:
+        frequencies[character] = frequencies.get(character, 0) + 1
+    entropy = -sum(
+        (count / len(value)) * math.log2(count / len(value))
+        for count in frequencies.values()
+    )
+    if entropy < 4.5:
+        return False
     return value.strip().lower() not in {
         "change-me",
         "changeme",
@@ -143,19 +158,59 @@ def _is_strong_production_secret(value):
 
 def create_app(test_config=None):
     load_dotenv()
-    environment = os.environ.get("DATAVISTA_ENV", "development").strip().lower()
-    if environment not in {"development", "production", "test"}:
-        raise RuntimeError(
-            "DATAVISTA_ENV must be one of: development, production, or test."
-        )
+    configured_environment = os.environ.get("DATAVISTA_ENV")
     vercel_environment = os.environ.get("VERCEL_ENV", "").strip().lower()
-    is_vercel_deployment = vercel_environment in {"production", "preview"}
-    is_vercel_production = vercel_environment == "production"
-    is_production = environment == "production" or is_vercel_production
-    secret_key = os.environ.get("SECRET_KEY")
-    if is_production and not _is_strong_production_secret(secret_key):
+    if vercel_environment not in {"", "development", "preview", "production"}:
         raise RuntimeError(
-            "Production requires a strong SECRET_KEY of at least 64 non-whitespace "
+            "VERCEL_ENV must identify a supported deployment environment."
+        )
+    if configured_environment is None:
+        if vercel_environment in {"preview", "production"}:
+            raise RuntimeError(
+                "Vercel Preview and Production require explicit DATAVISTA_ENV configuration."
+            )
+        environment = "development"
+    else:
+        environment = configured_environment.strip().lower()
+    if environment not in {"development", "preview", "production", "test"}:
+        raise RuntimeError(
+            "DATAVISTA_ENV must be one of: development, preview, production, or test."
+        )
+    is_vercel_deployment = vercel_environment in {"production", "preview"}
+    if vercel_environment and environment != vercel_environment:
+        raise RuntimeError(
+            "DATAVISTA_ENV must match VERCEL_ENV for the selected deployment."
+        )
+    if environment == "preview" and not is_vercel_deployment:
+        raise RuntimeError("DATAVISTA_ENV=preview requires VERCEL_ENV=preview.")
+    is_production = environment == "production"
+    is_secure_deployment = is_production or (
+        is_vercel_deployment and environment == "preview"
+    )
+    resource_environment = os.environ.get(
+        "DATAVISTA_RESOURCE_ENV", ""
+    ).strip().lower()
+    if is_vercel_deployment:
+        if not resource_environment:
+            raise RuntimeError(
+                "Vercel Preview and Production require DATAVISTA_RESOURCE_ENV."
+            )
+        if resource_environment != vercel_environment:
+            raise RuntimeError(
+                "DATAVISTA_RESOURCE_ENV must match VERCEL_ENV for the selected "
+                "deployment."
+            )
+    elif resource_environment and resource_environment != environment:
+        raise RuntimeError(
+            "DATAVISTA_RESOURCE_ENV must match DATAVISTA_ENV outside Vercel."
+        )
+
+    secret_key = os.environ.get("SECRET_KEY")
+    if is_secure_deployment and not _is_strong_production_secret(secret_key):
+        deployment_name = "Production" if is_production else "Vercel Preview"
+        raise RuntimeError(
+            f"{deployment_name} requires a strong SECRET_KEY of at least 64 "
+            "non-whitespace "
             "characters with sufficient character variety."
         )
 
@@ -176,6 +231,7 @@ def create_app(test_config=None):
     app.config.from_mapping(
         DATAVISTA_ENV=environment,
         SECRET_KEY=secret_key or secrets.token_urlsafe(32),
+        DATAVISTA_RESOURCE_ENV=resource_environment or None,
         SQLALCHEMY_DATABASE_URI=os.environ.get(
             "DATABASE_URL", "sqlite:///datavista.db"
         ),
@@ -189,11 +245,9 @@ def create_app(test_config=None):
         SEED_DEMO_DATA=_environment_bool("SEED_DEMO_DATA", default=False),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=(
-            True
-            if is_production
-            else _environment_bool("SESSION_COOKIE_SECURE", default=False)
-        ),
+        SESSION_COOKIE_SECURE=True
+        if is_secure_deployment
+        else _environment_bool("SESSION_COOKIE_SECURE", default=False),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         WTF_CSRF_TIME_LIMIT=3600,
         MAX_CONTENT_LENGTH=upload_request_limit,
@@ -216,8 +270,12 @@ def create_app(test_config=None):
         TEMP_UPLOAD_RATE_WINDOW_SECONDS=_environment_int(
             "TEMP_UPLOAD_RATE_WINDOW_SECONDS", 600, 1, 604_800
         ),
+        TEMP_UPLOAD_VALIDATE_LIMIT=_environment_int(
+            "TEMP_UPLOAD_VALIDATE_LIMIT", 5, 1, 100
+        ),
         AUTO_INIT_DB=False,
-        DEBUG=_environment_bool("FLASK_DEBUG", default=False) and not is_production,
+        DEBUG=_environment_bool("FLASK_DEBUG", default=False)
+        and not is_secure_deployment,
         **proxy_hops,
         AUTH_LOGIN_ACCOUNT_IP_LIMIT=_environment_int(
             "AUTH_LOGIN_ACCOUNT_IP_LIMIT", 5, 1, 100_000
@@ -276,10 +334,11 @@ def create_app(test_config=None):
         )
     if is_vercel_deployment:
         _validate_vercel_upload_config(app, upload_request_limit)
-    if is_production:
+    if is_secure_deployment:
         app.config.update(
             SECRET_KEY=secret_key,
-            DATAVISTA_ENV="production",
+            DATAVISTA_ENV=environment,
+            DATAVISTA_RESOURCE_ENV=resource_environment or None,
             SEED_DEMO_DATA=False,
             SESSION_COOKIE_HTTPONLY=True,
             SESSION_COOKIE_SAMESITE="Lax",

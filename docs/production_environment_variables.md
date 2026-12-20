@@ -9,14 +9,16 @@ production configuration.
 
 | Variable | Required value / default | Purpose |
 |---|---|---|
-| `DATAVISTA_ENV` | `production` | Enables production startup validation and forced safe settings. |
-| `SECRET_KEY` | Required; high entropy, at least 64 non-whitespace characters and sufficient character variety | Signs sessions and protects rate-limit digests. Production startup rejects missing or weak values. Generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and store it in a secret manager. |
+| `DATAVISTA_ENV` | `production` in Production; `preview` in Preview | Must explicitly match Vercel's `VERCEL_ENV` in Preview and Production. Both deployment environments enable secure startup settings. |
+| `DATAVISTA_RESOURCE_ENV` | `production` in Production; `preview` in Preview | Required on Vercel Preview and Production and must match `VERCEL_ENV`. This declaration helps catch configuration mistakes; it does not prove that the configured resources are physically separate. |
+| `SECRET_KEY` | Required; high entropy, at least 64 non-whitespace characters and sufficient character variety | Signs sessions and protects rate-limit digests. Preview and Production startup reject missing or weak values. Generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and store it in a secret manager. |
 | `DATABASE_URL` | Default `sqlite:///datavista.db` outside Vercel deployments; required explicitly for Vercel Preview and Production | Application SQLAlchemy URL. Local SQLite behavior is unchanged. Vercel deployments require PostgreSQL with Psycopg 3; use the Neon pooled endpoint for runtime connections. |
 | `DATABASE_URL_UNPOOLED` | Required when running Alembic against PostgreSQL | Direct PostgreSQL URL for schema migrations and future native backup operations. Alembic refuses SQLite and does not read `.env`. Do not use this direct URL for serverless request traffic. |
-| `SEED_DEMO_DATA` | `false` | Synthetic rows are disabled in production regardless of overrides. Keep disabled. |
-| `FLASK_DEBUG` | `false` | Development debug toggle. Production forces debug off. |
-| `SESSION_COOKIE_SECURE` | `true` in production | Production forces secure cookies. The example's `false` value is only for local HTTP development. `HttpOnly`, `SameSite=Lax`, and eight-hour session lifetime are configured by the app. |
+| `SEED_DEMO_DATA` | `false` | Synthetic rows are disabled in Preview and Production regardless of overrides. Keep disabled. |
+| `FLASK_DEBUG` | `false` | Development debug toggle. Preview and Production force debug off. |
+| `SESSION_COOKIE_SECURE` | `true` in Preview and Production | Preview and Production force secure cookies. The example's `false` value is only for local HTTP development. `HttpOnly`, `SameSite=Lax`, and eight-hour session lifetime are configured by the app. |
 | `DATAVISTA_UPLOAD_REQUEST_LIMIT_BYTES` | 10 MiB locally; 4 MiB on Vercel | Optional lower request-body limit for CSV/XLSX uploads. The app reserves 64 KiB for multipart overhead. Values must be greater than that reserve and cannot exceed the environment default. |
+| `TEMP_UPLOAD_VALIDATE_LIMIT` | `5` (1-100) | Maximum validation requests per authenticated user/company and per upload within the configured temporary-upload rate window. |
 | `DATAVISTA_R2_ACCOUNT_ID` | Required on Vercel Preview and Production | Cloudflare account identifier used to construct the validated S3-compatible endpoint. |
 | `DATAVISTA_R2_BUCKET` | Required on Vercel Preview and Production | Private temporary-upload bucket name. The browser cannot select a bucket. |
 | `DATAVISTA_R2_ACCESS_KEY_ID` | Required on Vercel Preview and Production | Server-side R2 S3 API access key with only the required bucket operations. |
@@ -48,12 +50,16 @@ SQLite records. These instructions do not execute migrations or deploy the
 application.
 
 Vercel supplies `VERCEL_ENV=preview` or `VERCEL_ENV=production` for deployed
-Preview and Production environments. Each environment must have its own
-explicit PostgreSQL `DATABASE_URL`; configure separate Neon databases or
-branches in Vercel's environment settings as appropriate. Startup rejects
-SQLite and does not create the Flask instance directory in the read-only
-application bundle. Each environment must also have a separate private R2
-bucket and credentials; do not share Preview and Production object access.
+Preview and Production environments. Set both `DATAVISTA_ENV` and
+`DATAVISTA_RESOURCE_ENV` to the corresponding value (`preview` or
+`production`). Startup rejects missing or mismatched markers. These are
+operator declarations, not proof of isolation: manually verify in the Vercel
+environment settings that Preview and Production use separate Neon databases
+or branches, the intended pooled `DATABASE_URL`, the correct
+`DATABASE_URL_UNPOOLED` in the migration environment, and separate R2 buckets
+and credentials. Do not share Preview and Production object access. Startup
+rejects SQLite and does not create the Flask instance directory in the
+read-only application bundle.
 Startup rejects missing or incomplete R2 configuration and does not fall back
 to the multipart local-upload workflow on Vercel. Local development retains its
 SQLite default and can use the existing multipart workflow without R2.
@@ -111,10 +117,12 @@ All values must be valid integers within application-defined bounds.
 | `AUTH_INVITATION_ACCEPT_LIMIT` | `20` | Invitation acceptance attempts per IP bucket. |
 | `AUTH_INVITATION_WINDOW_SECONDS` | `3600` | Invitation rate-limit window. |
 | `TEMP_UPLOAD_INITIATE_LIMIT` | `10` | Initiation attempts per authenticated user/company and IP bucket. |
-| `TEMP_UPLOAD_RATE_WINDOW_SECONDS` | `600` | Temporary-upload initiation rate-limit window. |
+| `TEMP_UPLOAD_VALIDATE_LIMIT` | `5` (1-100) | Validation attempts per authenticated user/company and per upload. |
+| `TEMP_UPLOAD_RATE_WINDOW_SECONDS` | `600` | Temporary-upload initiation and validation rate-limit window. |
 
 The defaults are intended starting values, not capacity or abuse-resistance
-guarantees. Review them against the real proxy topology and traffic.
+guarantees. The same temporary-upload window applies to initiation and
+validation limits. Review them against the real proxy topology and traffic.
 
 ## Optional AI provider
 
