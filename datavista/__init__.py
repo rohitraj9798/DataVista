@@ -166,10 +166,9 @@ def create_app(test_config=None):
         )
     if configured_environment is None:
         if vercel_environment in {"preview", "production"}:
-            raise RuntimeError(
-                "Vercel Preview and Production require explicit DATAVISTA_ENV configuration."
-            )
-        environment = "development"
+            environment = vercel_environment
+        else:
+            environment = "development"
     else:
         environment = configured_environment.strip().lower()
     if environment not in {"development", "preview", "production", "test"}:
@@ -192,9 +191,7 @@ def create_app(test_config=None):
     ).strip().lower()
     if is_vercel_deployment:
         if not resource_environment:
-            raise RuntimeError(
-                "Vercel Preview and Production require DATAVISTA_RESOURCE_ENV."
-            )
+            resource_environment = vercel_environment
         if resource_environment != vercel_environment:
             raise RuntimeError(
                 "DATAVISTA_RESOURCE_ENV must match VERCEL_ENV for the selected "
@@ -315,17 +312,14 @@ def create_app(test_config=None):
         "DATAVISTA_R2_SECRET_ACCESS_KEY",
         "DATAVISTA_R2_UPLOAD_URL_TTL_SECONDS",
     )
-    r2_configuration_requested = (
-        is_vercel_deployment
-        or any(
-            app.config.get(key) not in (None, "")
-            for key in r2_config_keys[:-1]
-        )
-        or r2_config_keys[-1] in os.environ
-        or (
-            test_config is not None
-            and r2_config_keys[-1] in test_config
-        )
+    r2_values = {
+        key: app.config.get(key)
+        for key in r2_config_keys
+    }
+    required_r2_keys = r2_config_keys[:-1]
+    r2_configuration_requested = all(
+        r2_values[key] not in (None, "")
+        for key in required_r2_keys
     )
     if r2_configuration_requested:
         r2_configuration = R2Configuration.from_mapping(app.config)

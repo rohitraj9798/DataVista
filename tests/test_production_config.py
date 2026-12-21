@@ -154,35 +154,46 @@ def test_preview_forces_secure_settings_even_if_overridden(monkeypatch):
     assert app.config["AUTO_INIT_DB"] is False
 
 
+@pytest.mark.parametrize("vercel_environment", ("preview", "production"))
 @pytest.mark.parametrize(
     ("name", "message"),
     [
-        ("DATAVISTA_ENV", "require explicit DATAVISTA_ENV"),
-        ("DATAVISTA_RESOURCE_ENV", "require DATAVISTA_RESOURCE_ENV"),
+        ("DATAVISTA_ENV", None),
+        ("DATAVISTA_RESOURCE_ENV", None),
     ],
 )
-def test_vercel_deployments_require_explicit_environment_markers(
-    monkeypatch, name, message
+def test_vercel_deployments_infer_environment_markers(
+    monkeypatch, vercel_environment, name, message
 ):
     _isolate_vercel_environment(
-        monkeypatch, "preview", "postgresql+psycopg://localhost/datavista_preview"
+        monkeypatch,
+        vercel_environment,
+        f"postgresql+psycopg://localhost/datavista_{vercel_environment}",
     )
-    monkeypatch.delenv(name)
+    monkeypatch.delenv(name, raising=False)
+    app = create_app()
+    assert app.config["DATAVISTA_ENV"] == vercel_environment
+    assert app.config["DATAVISTA_RESOURCE_ENV"] == vercel_environment
 
-    with pytest.raises(RuntimeError, match=message):
-        create_app()
 
-
-def test_vercel_deployment_rejects_environment_marker_mismatches(monkeypatch):
+@pytest.mark.parametrize("vercel_environment", ("preview", "production"))
+def test_vercel_deployment_rejects_environment_marker_mismatches(
+    monkeypatch, vercel_environment
+):
+    opposite_environment = (
+        "production" if vercel_environment == "preview" else "preview"
+    )
     _isolate_vercel_environment(
-        monkeypatch, "preview", "postgresql+psycopg://localhost/datavista_preview"
+        monkeypatch,
+        vercel_environment,
+        f"postgresql+psycopg://localhost/datavista_{vercel_environment}",
     )
-    monkeypatch.setenv("DATAVISTA_ENV", "production")
+    monkeypatch.setenv("DATAVISTA_ENV", opposite_environment)
     with pytest.raises(RuntimeError, match="DATAVISTA_ENV must match VERCEL_ENV"):
         create_app()
 
-    monkeypatch.setenv("DATAVISTA_ENV", "preview")
-    monkeypatch.setenv("DATAVISTA_RESOURCE_ENV", "production")
+    monkeypatch.setenv("DATAVISTA_ENV", vercel_environment)
+    monkeypatch.setenv("DATAVISTA_RESOURCE_ENV", opposite_environment)
     with pytest.raises(
         RuntimeError, match="DATAVISTA_RESOURCE_ENV must match VERCEL_ENV"
     ):
@@ -434,7 +445,7 @@ def _isolate_vercel_environment(monkeypatch, vercel_environment, database_url=No
 
 
 @pytest.mark.parametrize("vercel_environment", ["production", "preview"])
-def test_vercel_deployments_require_complete_r2_configuration(
+def test_vercel_deployments_defer_missing_r2_configuration(
     monkeypatch, vercel_environment
 ):
     _isolate_vercel_environment(
@@ -442,8 +453,9 @@ def test_vercel_deployments_require_complete_r2_configuration(
     )
     monkeypatch.delenv("DATAVISTA_R2_SECRET_ACCESS_KEY")
 
-    with pytest.raises(RuntimeError, match="not configured safely"):
-        create_app()
+    app = create_app()
+    assert app.config["DATAVISTA_R2_ENDPOINT_ORIGIN"] is None
+    assert app.config["TEMP_UPLOADS_REQUIRED"] is True
 
 
 @pytest.mark.parametrize("vercel_environment", ["production", "preview"])
